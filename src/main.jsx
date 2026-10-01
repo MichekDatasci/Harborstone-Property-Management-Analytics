@@ -20,6 +20,7 @@ import {
   LayoutDashboard,
   Lightbulb,
   LogOut,
+  Mail,
   Menu,
   MoreHorizontal,
   Pencil,
@@ -1218,15 +1219,57 @@ function Properties() {
 
 function Tenants() {
   const [query, setQuery] = useState("");
-  const filtered = tenants.filter((t) =>
-    `${t.name} ${t.property}`.toLowerCase().includes(query.toLowerCase()),
+  const [tenantFilter, setTenantFilter] = useState("All tenants");
+  const [tenantRecords, setTenantRecords] = useState(() =>
+    tenants.map((tenant) => ({ ...tenant, id: tenant.name })),
   );
+  const [showAddForm, setShowAddForm] = useState(false);
+  const [selectedTenant, setSelectedTenant] = useState(null);
+  const [draft, setDraft] = useState({
+    name: "",
+    contact: "",
+    property: "",
+    since: "",
+    status: "Up to date",
+  });
+  const normalizedQuery = query.trim().toLowerCase();
+  const filtered = tenantRecords.filter((tenant) => {
+    const matchesQuery = `${tenant.name} ${tenant.property} ${tenant.contact}`
+      .toLowerCase()
+      .includes(normalizedQuery);
+    const matchesStatus =
+      tenantFilter === "All tenants" || tenant.status === tenantFilter;
+    return matchesQuery && matchesStatus;
+  });
+  const saveTenant = (event) => {
+    event.preventDefault();
+    const newTenant = {
+      ...draft,
+      id: `tenant-${Date.now()}`,
+      initials: draft.name
+        .trim()
+        .split(/\s+/)
+        .map((part) => part[0])
+        .join("")
+        .slice(0, 2)
+        .toUpperCase(),
+    };
+    setTenantRecords((current) => [newTenant, ...current]);
+    setDraft({
+      name: "",
+      contact: "",
+      property: "",
+      since: "",
+      status: "Up to date",
+    });
+    setShowAddForm(false);
+  };
   return (
     <>
       <Header
         title="Tenants"
         subtitle="Keep tenant records, lease information and balances in one place."
-        onAdd={() => alert("Tenant form is ready to connect to your database.")}
+        onAdd={() => setShowAddForm(true)}
       />
       <div className="content-body">
         <div className="page-toolbar">
@@ -1235,20 +1278,31 @@ function Tenants() {
             <input
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="Search tenants"
+              placeholder="Search name, property or email"
+              aria-label="Search tenants by name, property or email"
             />
           </div>
           <div className="toolbar-actions">
-            <button className="filter-button">
-              All tenants <ChevronDown size={15} />
-            </button>
+            <label className="tenant-filter-label">
+              <span className="sr-only">Filter tenants by payment status</span>
+              <select
+                className="filter-button tenant-filter"
+                value={tenantFilter}
+                onChange={(event) => setTenantFilter(event.target.value)}
+              >
+                <option>All tenants</option>
+                <option>Up to date</option>
+                <option>Partial payment</option>
+                <option>Overdue</option>
+              </select>
+            </label>
             <button
               className="filter-button"
               onClick={() =>
                 exportCsv(
                   "tenants.csv",
                   ["Name", "Property", "Contact", "Status", "Tenant since"],
-                  tenants.map((t) => [
+                  filtered.map((t) => [
                     t.name,
                     t.property,
                     t.contact,
@@ -1262,37 +1316,234 @@ function Tenants() {
             </button>
             <button
               className="button button-primary"
-              onClick={() =>
-                alert("Tenant form is ready to connect to your database.")
-              }
+              onClick={() => setShowAddForm(true)}
             >
               <Plus size={17} /> Add tenant
             </button>
           </div>
         </div>
+        <p className="tenant-results" aria-live="polite">
+          Showing {filtered.length} of {tenantRecords.length} tenants
+        </p>
         <div className="tenant-grid">
           {filtered.map((t) => (
-            <article className="tenant-card" key={t.name}>
+            <article className="tenant-card" key={t.id}>
               <div className="tenant-card-head">
                 <span className="avatar">{t.initials}</span>
-                <button className="more-button">
+                <button
+                  className="more-button"
+                  onClick={() => setSelectedTenant(t)}
+                  aria-label={`View ${t.name}'s tenant details`}
+                  title="View tenant details"
+                >
                   <MoreHorizontal size={18} />
                 </button>
               </div>
               <h3>{t.name}</h3>
               <p className="muted">{t.property}</p>
-              <div className="tenant-card-line">
+              <a className="tenant-card-line" href={`mailto:${t.contact}`}>
                 <UserRound size={14} />
                 {t.contact}
-              </div>
+              </a>
               <div className="tenant-card-footer">
                 <span>Tenant since {t.since}</span>
                 <Badge tone={statusTone(t.status)}>{t.status}</Badge>
               </div>
+              <button
+                className="tenant-card-action"
+                onClick={() => setSelectedTenant(t)}
+              >
+                View tenant details <ArrowUpRight size={14} />
+              </button>
             </article>
           ))}
         </div>
+        {filtered.length === 0 && (
+          <div className="tenant-empty-state">
+            <Users size={22} />
+            <strong>No tenants match these filters</strong>
+            <span>Try another search or payment status.</span>
+          </div>
+        )}
       </div>
+      {(showAddForm || selectedTenant) && (
+        <div
+          className="modal-backdrop"
+          onClick={() => {
+            setShowAddForm(false);
+            setSelectedTenant(null);
+          }}
+        >
+          {showAddForm ? (
+            <form
+              className="modal"
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="add-tenant-title"
+              onSubmit={saveTenant}
+              onClick={(event) => event.stopPropagation()}
+            >
+              <div className="modal-header">
+                <div>
+                  <div className="eyebrow">Tenant directory</div>
+                  <h2 id="add-tenant-title">Add a tenant</h2>
+                </div>
+                <button
+                  type="button"
+                  className="more-button"
+                  onClick={() => setShowAddForm(false)}
+                  aria-label="Close add tenant form"
+                >
+                  <X size={18} />
+                </button>
+              </div>
+              <p className="modal-copy">
+                Add a tenant to this local workspace. Their record will appear
+                in the tenant directory immediately.
+              </p>
+              <label>
+                Full name
+                <input
+                  required
+                  autoFocus
+                  value={draft.name}
+                  onChange={(event) =>
+                    setDraft({ ...draft, name: event.target.value })
+                  }
+                  placeholder="e.g. Jordan Miller"
+                />
+              </label>
+              <label>
+                Email address
+                <input
+                  required
+                  type="email"
+                  value={draft.contact}
+                  onChange={(event) =>
+                    setDraft({ ...draft, contact: event.target.value })
+                  }
+                  placeholder="tenant@example.com"
+                />
+              </label>
+              <label>
+                Property / unit
+                <select
+                  required
+                  value={draft.property}
+                  onChange={(event) =>
+                    setDraft({ ...draft, property: event.target.value })
+                  }
+                >
+                  <option value="">Choose a property</option>
+                  {properties
+                    .filter((property) => property.status === "Occupied")
+                    .map((property) => (
+                      <option
+                        key={property.code}
+                        value={`${property.address} · ${property.unit}`}
+                      >
+                        {property.address} · {property.unit}
+                      </option>
+                    ))}
+                </select>
+              </label>
+              <div className="form-two">
+                <label>
+                  Tenant since
+                  <input
+                    required
+                    value={draft.since}
+                    onChange={(event) =>
+                      setDraft({ ...draft, since: event.target.value })
+                    }
+                    placeholder="e.g. Oct 2026"
+                  />
+                </label>
+                <label>
+                  Payment status
+                  <select
+                    value={draft.status}
+                    onChange={(event) =>
+                      setDraft({ ...draft, status: event.target.value })
+                    }
+                  >
+                    <option>Up to date</option>
+                    <option>Partial payment</option>
+                    <option>Overdue</option>
+                  </select>
+                </label>
+              </div>
+              <div className="modal-actions">
+                <button
+                  type="button"
+                  className="button button-secondary"
+                  onClick={() => setShowAddForm(false)}
+                >
+                  Cancel
+                </button>
+                <button type="submit" className="button button-primary">
+                  <Plus size={15} /> Add tenant
+                </button>
+              </div>
+            </form>
+          ) : (
+            <div
+              className="modal tenant-detail-modal"
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="tenant-detail-title"
+              onClick={(event) => event.stopPropagation()}
+            >
+              <div className="modal-header">
+                <div className="tenant-detail-heading">
+                  <span className="avatar">{selectedTenant.initials}</span>
+                  <div>
+                    <div className="eyebrow">Tenant profile</div>
+                    <h2 id="tenant-detail-title">{selectedTenant.name}</h2>
+                  </div>
+                </div>
+                <button
+                  className="more-button"
+                  onClick={() => setSelectedTenant(null)}
+                  aria-label="Close tenant details"
+                >
+                  <X size={18} />
+                </button>
+              </div>
+              <div className="tenant-detail-modal-list">
+                <div>
+                  <span>Email</span>
+                  <a href={`mailto:${selectedTenant.contact}`}>
+                    {selectedTenant.contact}
+                  </a>
+                </div>
+                <div>
+                  <span>Property / unit</span>
+                  <strong>{selectedTenant.property}</strong>
+                </div>
+                <div>
+                  <span>Tenant since</span>
+                  <strong>{selectedTenant.since}</strong>
+                </div>
+                <div>
+                  <span>Payment status</span>
+                  <Badge tone={statusTone(selectedTenant.status)}>
+                    {selectedTenant.status}
+                  </Badge>
+                </div>
+              </div>
+              <div className="modal-actions">
+                <a
+                  className="button button-primary"
+                  href={`mailto:${selectedTenant.contact}?subject=${encodeURIComponent("Harborstone property management")}`}
+                >
+                  <Mail size={15} /> Email tenant
+                </a>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
     </>
   );
 }
@@ -2049,6 +2300,26 @@ function Login({ onLogin }) {
 function TenantPortal({ onSignOut }) {
   const [tenantPaymentMethod, setTenantPaymentMethod] =
     useState("Stripe Checkout");
+  const [showMaintenanceForm, setShowMaintenanceForm] = useState(false);
+  const [maintenanceRequests, setMaintenanceRequests] = useState([]);
+  const [maintenanceDraft, setMaintenanceDraft] = useState("");
+  const submitMaintenanceRequest = (event) => {
+    event.preventDefault();
+    setMaintenanceRequests((requests) => [
+      {
+        id: Date.now(),
+        message: maintenanceDraft.trim(),
+        date: new Date().toLocaleDateString("en-GB", {
+          day: "2-digit",
+          month: "short",
+          year: "numeric",
+        }),
+      },
+      ...requests,
+    ]);
+    setMaintenanceDraft("");
+    setShowMaintenanceForm(false);
+  };
   return (
     <div className="tenant-portal">
       <div className="tenant-portal-top">
@@ -2058,9 +2329,17 @@ function TenantPortal({ onSignOut }) {
           </div>
           <span>Harborstone</span>
         </div>
-        <button className="button button-secondary" onClick={onSignOut}>
-          <LogOut size={15} /> Sign out
-        </button>
+        <div className="tenant-portal-actions">
+          <a
+            className="button button-secondary"
+            href="mailto:alex.smith@email.com?subject=Property%20maintenance"
+          >
+            <Mail size={15} /> Contact manager
+          </a>
+          <button className="button button-secondary" onClick={onSignOut}>
+            <LogOut size={15} /> Sign out
+          </button>
+        </div>
       </div>
       <div className="tenant-portal-inner">
         <div className="eyebrow">Tenant account</div>
@@ -2145,10 +2424,47 @@ function TenantPortal({ onSignOut }) {
               </div>
               <div>
                 <span>Property manager</span>
-                <strong>Alex Smith</strong>
+                <a href="mailto:alex.smith@email.com">Alex Smith</a>
               </div>
             </div>
           </div>
+        </div>
+        <div className="panel tenant-maintenance">
+          <div className="panel-header">
+            <div>
+              <h2>Maintenance requests</h2>
+              <p>
+                Report an issue at your rental home and keep track of it here.
+              </p>
+            </div>
+            <button
+              className="button button-primary"
+              onClick={() => setShowMaintenanceForm(true)}
+            >
+              <Plus size={15} /> New request
+            </button>
+          </div>
+          {maintenanceRequests.length === 0 ? (
+            <div className="tenant-maintenance-empty">
+              <CheckCircle2 size={17} />
+              <span>You have no open requests.</span>
+            </div>
+          ) : (
+            <div className="tenant-request-list">
+              {maintenanceRequests.map((request) => (
+                <div key={request.id}>
+                  <span className="tenant-request-icon">
+                    <ClipboardList size={16} />
+                  </span>
+                  <div>
+                    <strong>{request.message}</strong>
+                    <span>Submitted {request.date}</span>
+                  </div>
+                  <Badge tone="warning">Submitted</Badge>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
         <div className="panel tenant-statement">
           <div className="panel-header">
@@ -2156,7 +2472,31 @@ function TenantPortal({ onSignOut }) {
               <h2>Payment history</h2>
               <p>Only your account information is shown here.</p>
             </div>
-            <button className="filter-button">
+            <button
+              className="filter-button"
+              onClick={() =>
+                exportPdf(
+                  "Tenant payment statement",
+                  ["Date", "Description", "Method", "Amount", "Status"],
+                  [
+                    [
+                      "02 Sep 2026",
+                      "September rent & utilities",
+                      "Bank transfer",
+                      "KSh 1,364.40",
+                      "Paid",
+                    ],
+                    [
+                      "01 Aug 2026",
+                      "August rent & utilities",
+                      "Bank transfer",
+                      "KSh 1,348.20",
+                      "Paid",
+                    ],
+                  ],
+                )
+              }
+            >
               <FileText size={15} /> Download statement
             </button>
           </div>
@@ -2178,6 +2518,61 @@ function TenantPortal({ onSignOut }) {
           </div>
         </div>
       </div>
+      {showMaintenanceForm && (
+        <div
+          className="modal-backdrop"
+          onClick={() => setShowMaintenanceForm(false)}
+        >
+          <form
+            className="modal"
+            onSubmit={submitMaintenanceRequest}
+            onClick={(event) => event.stopPropagation()}
+          >
+            <div className="modal-header">
+              <div>
+                <div className="eyebrow">Your rental home</div>
+                <h2>Request maintenance</h2>
+              </div>
+              <button
+                type="button"
+                className="more-button"
+                onClick={() => setShowMaintenanceForm(false)}
+                aria-label="Close maintenance request form"
+              >
+                <X size={18} />
+              </button>
+            </div>
+            <p className="modal-copy">
+              Describe the issue. Your request will be added to this local
+              tenant portal.
+            </p>
+            <label>
+              What needs attention?
+              <textarea
+                required
+                autoFocus
+                rows={4}
+                maxLength={500}
+                value={maintenanceDraft}
+                onChange={(event) => setMaintenanceDraft(event.target.value)}
+                placeholder="Describe the issue and where it is happening."
+              />
+            </label>
+            <div className="modal-actions">
+              <button
+                type="button"
+                className="button button-secondary"
+                onClick={() => setShowMaintenanceForm(false)}
+              >
+                Cancel
+              </button>
+              <button type="submit" className="button button-primary">
+                <ClipboardList size={15} /> Submit request
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
     </div>
   );
 }
@@ -2396,4 +2791,8 @@ function App() {
   );
 }
 
-createRoot(document.getElementById("root")).render(<App />);
+const hot = import.meta.hot;
+const root = hot?.data.root ?? createRoot(document.getElementById("root"));
+root.render(<App />);
+
+if (hot) hot.dispose((data) => (data.root = root));

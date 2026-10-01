@@ -74,6 +74,8 @@ Stripe creates a hosted online Checkout session when configured. The manual meth
 - Manager and tenant role separation
 - Persistent role session when Remember me is checked
 - Tenant-only private portal
+- Searchable and filterable tenant directory with local add-tenant and profile details
+- Tenant portal maintenance requests, manager contact links and printable payment statements
 - Properties, tenants, payments, utilities, expenses, reports and settings
 - Manager-editable expense records
 - CSV and PDF-ready exports

@@ -39,6 +39,25 @@ input {
 button {
   cursor: pointer;
 }
+button:focus-visible,
+a:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible {
+  outline: 3px solid rgba(39, 120, 168, 0.3);
+  outline-offset: 2px;
+}
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
 /* --------------------------------------------------------------------------
    Application shell and sidebar navigation
    -------------------------------------------------------------------------- */
@@ -819,8 +838,18 @@ tr:last-child td {
 .tenant-card {
   background: #fff;
   border: 1px solid var(--line);
-  border-radius: 7px;
+  border-radius: 10px;
   padding: 18px;
+  box-shadow: 0 2px 8px rgba(24, 35, 47, 0.025);
+  transition:
+    transform 160ms ease,
+    box-shadow 160ms ease,
+    border-color 160ms ease;
+}
+.tenant-card:hover {
+  transform: translateY(-2px);
+  border-color: #c8d7dc;
+  box-shadow: 0 10px 26px rgba(24, 35, 47, 0.08);
 }
 .tenant-card-head {
   display: flex;
@@ -851,6 +880,10 @@ tr:last-child td {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  text-decoration: none;
+}
+.tenant-card-line:hover {
+  color: var(--blue);
 }
 .tenant-card-footer {
   display: flex;
@@ -862,6 +895,85 @@ tr:last-child td {
 .tenant-card-footer > span {
   font-size: 9.5px;
   color: #8a959c;
+}
+.tenant-results {
+  color: var(--muted);
+  font-size: 11px;
+  margin: -8px 0 14px;
+}
+.tenant-filter-label {
+  display: inline-flex;
+}
+.tenant-filter {
+  min-width: 142px;
+  cursor: pointer;
+}
+.tenant-card-action {
+  width: 100%;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-top: 14px;
+  padding: 10px 0 0;
+  border: 0;
+  border-top: 1px solid var(--line);
+  background: transparent;
+  color: var(--blue);
+  font-size: 11px;
+  font-weight: 600;
+  text-align: left;
+}
+.tenant-card-action:hover {
+  color: #175d84;
+}
+.tenant-empty-state {
+  min-height: 180px;
+  border: 1px dashed var(--line);
+  border-radius: 10px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+  color: var(--muted);
+  text-align: center;
+}
+.tenant-empty-state strong {
+  color: var(--ink);
+  font-size: 13px;
+}
+.tenant-detail-heading {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.tenant-detail-heading h2 {
+  margin-top: 4px;
+}
+.tenant-detail-modal-list {
+  margin-top: 22px;
+}
+.tenant-detail-modal-list > div {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 14px;
+  padding: 12px 0;
+  border-bottom: 1px solid var(--line);
+  font-size: 12px;
+}
+.tenant-detail-modal-list > div > span {
+  color: var(--muted);
+}
+.tenant-detail-modal-list a {
+  color: var(--blue);
+  text-decoration: none;
+}
+.tenant-detail-modal-list a:hover {
+  text-decoration: underline;
+}
+.tenant-detail-modal .modal-actions {
+  margin-top: 18px;
 }
 .utility-summary,
 .report-hero {
@@ -1074,6 +1186,8 @@ tr:last-child td {
   margin-bottom: 14px;
 }
 .modal input,
+.modal select,
+.modal textarea,
 .login-card input {
   display: block;
   width: 100%;
@@ -1085,7 +1199,17 @@ tr:last-child td {
   font-size: 12px;
   color: var(--ink);
 }
+.modal select,
+.modal textarea {
+  background: #fff;
+}
+.modal textarea {
+  resize: vertical;
+  line-height: 1.5;
+}
 .modal input:focus,
+.modal select:focus,
+.modal textarea:focus,
 .login-card input:focus {
   border-color: #5d9bb0;
   box-shadow: 0 0 0 3px #eaf3f6;
@@ -1461,29 +1585,36 @@ tr:last-child td {
 }
 .tenant-portal {
   min-height: 100vh;
-  background: #f4f6f7;
+  background: linear-gradient(145deg, #f1f6f7 0%, #f7f8f8 54%, #edf3f5 100%);
 }
 .tenant-portal-top {
-  height: 72px;
-  background: #fff;
+  min-height: 72px;
+  background: rgba(255, 255, 255, 0.94);
   border-bottom: 1px solid var(--line);
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 0 38px;
+  gap: 16px;
+  padding: 12px 38px;
+  box-shadow: 0 2px 12px rgba(24, 35, 47, 0.035);
 }
 .login-brand.static {
   position: static;
 }
+.tenant-portal-actions {
+  display: flex;
+  gap: 9px;
+  align-items: center;
+}
 .tenant-portal-inner {
-  max-width: 960px;
+  max-width: 1040px;
   margin: auto;
-  padding: 42px 28px;
+  padding: 38px 28px 56px;
 }
 .tenant-portal-inner h1 {
-  font-size: 26px;
-  letter-spacing: -0.6px;
-  margin: 9px 0 6px;
+  font-size: clamp(25px, 4vw, 32px);
+  letter-spacing: -0.9px;
+  margin: 9px 0 7px;
 }
 .tenant-welcome {
   font-size: 12px;
@@ -1493,8 +1624,31 @@ tr:last-child td {
 .tenant-portal-grid {
   display: grid;
   grid-template-columns: 1fr 1fr;
-  gap: 16px;
+  gap: 18px;
   margin-bottom: 16px;
+}
+.tenant-portal .panel {
+  border-radius: 12px;
+  box-shadow: 0 5px 18px rgba(24, 35, 47, 0.045);
+}
+.tenant-portal .panel-header {
+  margin-bottom: 18px;
+}
+.tenant-portal .panel h2 {
+  font-size: 16px;
+}
+.tenant-portal .button,
+.tenant-portal .filter-button {
+  text-decoration: none;
+}
+.tenant-detail-list a {
+  color: var(--blue);
+  font-size: 12px;
+  font-weight: 600;
+  text-decoration: none;
+}
+.tenant-detail-list a:hover {
+  text-decoration: underline;
 }
 .tenant-balance {
   border-bottom: 1px solid var(--line);
@@ -1560,9 +1714,68 @@ tr:last-child td {
 .tenant-history strong {
   font-size: 11px;
 }
+.tenant-maintenance {
+  margin-bottom: 16px;
+}
+.tenant-maintenance-empty {
+  border: 1px dashed var(--line);
+  border-radius: 8px;
+  color: var(--green);
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 16px;
+  font-size: 12px;
+}
+.tenant-request-list > div {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  border-top: 1px solid var(--line);
+  padding: 12px 0;
+}
+.tenant-request-list > div:first-child {
+  border-top: 0;
+  padding-top: 0;
+}
+.tenant-request-list > div > div {
+  flex: 1;
+  min-width: 0;
+}
+.tenant-request-list strong,
+.tenant-request-list span:not(.tenant-request-icon) {
+  display: block;
+}
+.tenant-request-list strong {
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.tenant-request-list span:not(.tenant-request-icon) {
+  color: var(--muted);
+  font-size: 10px;
+  margin-top: 4px;
+}
+.tenant-request-icon {
+  width: 34px;
+  height: 34px;
+  display: grid;
+  place-items: center;
+  color: var(--blue);
+  background: var(--soft-blue);
+  border-radius: 8px;
+  flex: 0 0 auto;
+}
 @media (max-width: 700px) {
   .tenant-portal-top {
-    padding: 0 17px;
+    padding: 11px 16px;
+  }
+  .tenant-portal-actions .button {
+    padding: 8px;
+    font-size: 0;
+  }
+  .tenant-portal-actions .button svg {
+    width: 17px;
+    height: 17px;
   }
   .tenant-portal-inner {
     padding: 28px 16px;
@@ -1813,6 +2026,7 @@ tr:last-child td {
 .dark-mode .panel,
 .dark-mode .stat-block,
 .dark-mode .modal,
+.dark-mode .tenant-card,
 .dark-mode .month-menu {
   background: #18262e;
   color: var(--ink);
@@ -1877,10 +2091,21 @@ tr:last-child td {
   background: rgba(0, 0, 0, 0.62);
 }
 .dark-mode .modal input,
+.dark-mode .modal select,
+.dark-mode .modal textarea,
 .dark-mode .settings-panel input {
   background: #122028;
   color: #e8eef1;
   border-color: #40515a;
+}
+.dark-mode .tenant-card-line {
+  color: #b5c7ce;
+}
+.dark-mode .tenant-card-action {
+  border-top-color: var(--line);
+}
+.dark-mode .tenant-empty-state strong {
+  color: var(--ink);
 }
 .dark-mode .login-shell {
   background: #101a20;
