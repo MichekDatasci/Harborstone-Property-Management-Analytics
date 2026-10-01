@@ -1,0 +1,26 @@
+{
+  "name": "rental-house-management",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite --host 0.0.0.0",
+    "build": "vite build",
+    "preview": "vite preview --host 0.0.0.0",
+    "api": "node server/index.js",
+    "dev:all": "concurrently -k \"npm run dev\" \"npm run api\"",
+    "check:api": "node --check server/index.js"
+  },
+  "dependencies": {
+    "@vitejs/plugin-react": "latest",
+    "lucide-react": "latest",
+    "react": "latest",
+    "react-dom": "latest",
+    "resend": "^6.31.0",
+    "stripe": "^22.6.2",
+    "vite": "latest"
+  },
+  "devDependencies": {
+    "concurrently": "^10.0.5"
+  }
+}
