@@ -3420,6 +3420,7 @@ function App() {
     } = supabase.auth.onAuthStateChange((event, session) => {
       if (event === "PASSWORD_RECOVERY") setPasswordRecoveryRequired(true);
       if (event === "SIGNED_OUT") {
+        setPage("dashboard");
         void loadProfile(null);
         return;
       }
@@ -3487,6 +3488,7 @@ function App() {
     }
     setUser(data.user);
     setProfile(nextProfile);
+    setPage("dashboard");
     setAuthError("");
   };
 
@@ -3523,6 +3525,7 @@ function App() {
     }
     setUser(data.user);
     setProfile(newProfile);
+    setPage("dashboard");
     setAuthError("");
     return false;
   };
