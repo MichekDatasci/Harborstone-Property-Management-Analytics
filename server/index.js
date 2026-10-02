@@ -1,5 +1,7 @@
+import "dotenv/config";
 import http from "node:http";
 import crypto from "node:crypto";
+import { createClient } from "@supabase/supabase-js";
 import Stripe from "stripe";
 import { Resend } from "resend";
 
@@ -15,6 +17,20 @@ const resend = process.env.RESEND_API_KEY
 const emailFrom =
   process.env.EMAIL_FROM || "Harborstone <onboarding@resend.dev>";
 const schedulerEnabled = process.env.ENABLE_NOTIFICATION_SCHEDULER === "true";
+const supabaseUrl = process.env.SUPABASE_URL;
+const supabaseAnonKey = process.env.SUPABASE_ANON_KEY;
+const supabaseServiceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+const supabaseAdmin =
+  supabaseUrl && supabaseAnonKey && supabaseServiceRoleKey
+    ? createClient(supabaseUrl, supabaseServiceRoleKey, {
+        auth: { autoRefreshToken: false, persistSession: false },
+      })
+    : null;
+const allowedOrigins = new Set(
+  [process.env.APP_URL, ...(process.env.CORS_ORIGINS || "").split(",")]
+    .filter(Boolean)
+    .map((origin) => origin.replace(/\/$/, "")),
+);
 let tenantNotificationRecipients = [];
 try {
   tenantNotificationRecipients = JSON.parse(
@@ -26,14 +42,20 @@ try {
   );
 }
 
-function json(res, status, payload) {
+function json(req, res, status, payload) {
+  const origin = req.headers.origin?.replace(/\/$/, "");
   res.writeHead(status, {
     "Content-Type": "application/json",
-    "Access-Control-Allow-Origin": "*",
-    "Access-Control-Allow-Headers": "Content-Type, Stripe-Signature",
+    ...(origin && allowedOrigins.has(origin)
+      ? { "Access-Control-Allow-Origin": origin, Vary: "Origin" }
+      : {}),
+    "Access-Control-Allow-Headers": "Content-Type, Stripe-Signature, Authorization",
     "Access-Control-Allow-Methods": "GET,POST,OPTIONS",
   });
   res.end(JSON.stringify(payload));
+}
+function apiError(req, res, status, message) {
+  return json(req, res, status, { error: message });
 }
 function readBody(req) {
   return new Promise((resolve, reject) => {
@@ -83,16 +105,107 @@ async function sendNotification(payload) {
   return { demo: false, delivered: true, id: result.data?.id || null };
 }
 
+async function requireManager(req) {
+  if (!supabaseAdmin) {
+    const error = new Error(
+      "Supabase server configuration is missing. Set SUPABASE_URL, SUPABASE_ANON_KEY, and SUPABASE_SERVICE_ROLE_KEY.",
+    );
+    error.status = 503;
+    throw error;
+  }
+  const token = req.headers.authorization?.match(/^Bearer (.+)$/i)?.[1];
+  if (!token) {
+    const error = new Error("Sign in as the property manager to invite tenants.");
+    error.status = 401;
+    throw error;
+  }
+  const { data: authData, error: authError } =
+    await supabaseAdmin.auth.getUser(token);
+  if (authError || !authData.user) {
+    const error = new Error("Your session is invalid or expired. Sign in again.");
+    error.status = 401;
+    throw error;
+  }
+  const { data: profile, error: profileError } = await supabaseAdmin
+    .from("profiles")
+    .select("role")
+    .eq("id", authData.user.id)
+    .maybeSingle();
+  if (profileError) throw profileError;
+  if (profile?.role !== "manager") {
+    const error = new Error("Only a property manager can invite tenant accounts.");
+    error.status = 403;
+    throw error;
+  }
+  return authData.user;
+}
+
 async function handle(req, res) {
-  if (req.method === "OPTIONS") return json(res, 204, {});
+  if (req.method === "OPTIONS") return json(req, res, 204, {});
   const url = new URL(req.url, `http://${req.headers.host || "localhost"}`);
   if (req.method === "GET" && url.pathname === "/api/health")
-    return json(res, 200, {
+    return json(req, res, 200, {
       ok: true,
       stripeConfigured: Boolean(stripe),
       resendConfigured: Boolean(resend),
       schedulerEnabled,
+      supabaseConfigured: Boolean(supabaseAdmin),
     });
+  if (req.method === "POST" && url.pathname === "/api/tenants/invite") {
+    try {
+      const manager = await requireManager(req);
+      const body = JSON.parse((await readBody(req)) || "{}");
+      if (typeof body.tenantId !== "string" || !body.tenantId) {
+        return apiError(req, res, 400, "A tenant record is required.");
+      }
+      const { data: tenant, error: tenantError } = await supabaseAdmin
+        .from("tenants")
+        .select("id, full_name, email, auth_user_id, manager_id")
+        .eq("id", body.tenantId)
+        .eq("manager_id", manager.id)
+        .maybeSingle();
+      if (tenantError) throw tenantError;
+      if (!tenant) return apiError(req, res, 404, "Tenant record not found.");
+      if (tenant.auth_user_id) {
+        return apiError(req, res, 409, "This tenant already has a login account.");
+      }
+      const { data: invitation, error: inviteError } =
+        await supabaseAdmin.auth.admin.inviteUserByEmail(tenant.email, {
+          data: { full_name: tenant.full_name, must_set_password: true },
+          redirectTo: APP_URL,
+        });
+      if (inviteError) {
+        const status = /already|registered|exists/i.test(inviteError.message)
+          ? 409
+          : 400;
+        return apiError(req, res, status, inviteError.message);
+      }
+      const { error: linkError } = await supabaseAdmin
+        .from("tenants")
+        .update({ auth_user_id: invitation.user.id })
+        .eq("id", tenant.id)
+        .eq("manager_id", manager.id);
+      if (linkError) {
+        return apiError(
+          req,
+          res,
+          500,
+          `The invitation was sent but could not be linked to the tenant record. Contact support before sending another invite. ${linkError.message}`,
+        );
+      }
+      return json(req, res, 200, {
+        invited: true,
+        message: `A sign-in invitation was sent to ${tenant.email}.`,
+      });
+    } catch (error) {
+      return apiError(
+        req,
+        res,
+        error.status || 500,
+        error.status ? error.message : `Tenant invitation failed: ${error.message}`,
+      );
+    }
+  }
   if (
     req.method === "POST" &&
     url.pathname === "/api/create-checkout-session"
@@ -100,7 +213,7 @@ async function handle(req, res) {
     try {
       const body = JSON.parse((await readBody(req)) || "{}");
       if (!stripe)
-        return json(res, 200, {
+        return json(req, res, 200, {
           demo: true,
           checkoutUrl: null,
           message:
@@ -108,7 +221,7 @@ async function handle(req, res) {
         });
       const amount = Math.round(Number(body.amountCents));
       if (!Number.isFinite(amount) || amount < 50)
-        return json(res, 400, { error: "amountCents must be at least 50." });
+        return apiError(req, res, 400, "amountCents must be at least 50.");
       const session = await stripe.checkout.sessions.create({
         mode: "payment",
         line_items: [
@@ -132,13 +245,13 @@ async function handle(req, res) {
           paymentType: body.paymentType || "rent",
         },
       });
-      return json(res, 200, {
+      return json(req, res, 200, {
         demo: false,
         checkoutUrl: session.url,
         sessionId: session.id,
       });
     } catch (error) {
-      return json(res, 400, { error: error.message });
+      return apiError(req, res, 400, error.message);
     }
   }
   if (req.method === "POST" && url.pathname === "/api/send-notification") {
@@ -146,9 +259,9 @@ async function handle(req, res) {
       const result = await sendNotification(
         JSON.parse((await readBody(req)) || "{}"),
       );
-      return json(res, 200, result);
+      return json(req, res, 200, result);
     } catch (error) {
-      return json(res, 400, { error: error.message });
+      return apiError(req, res, 400, error.message);
     }
   }
   if (req.method === "POST" && url.pathname === "/api/stripe-webhook") {
@@ -164,15 +277,13 @@ async function handle(req, res) {
             )
           : JSON.parse(raw);
     } catch (error) {
-      return json(res, 400, {
-        error: `Webhook verification failed: ${error.message}`,
-      });
+      return apiError(req, res, 400, `Webhook verification failed: ${error.message}`);
     }
     if (event.type === "checkout.session.completed")
       console.log(`[payment] Checkout completed: ${event.data.object.id}`);
-    return json(res, 200, { received: true });
+    return json(req, res, 200, { received: true });
   }
-  return json(res, 404, { error: "Not found" });
+  return apiError(req, res, 404, "Not found");
 }
 
 async function runDueNotificationCheck() {
@@ -192,7 +303,9 @@ async function runDueNotificationCheck() {
 
 http
   .createServer((req, res) => {
-    handle(req, res).catch((error) => json(res, 500, { error: error.message }));
+    handle(req, res).catch((error) =>
+      apiError(req, res, 500, `Request failed: ${error.message}`),
+    );
   })
   .listen(PORT, HOST, () => {
     console.log(`Harborstone API listening on http://${HOST}:${PORT}`);

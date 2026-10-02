@@ -1,4 +1,11 @@
-import React, { useMemo, useState } from "react";
+const formatKes = (amount) =>'KES ${Number(amount || 0).toLocaleString()}';
+import React, {
+  createContext,
+  useContext,
+  useEffect,
+  useMemo,
+  useState,
+} from "react";
 import { createRoot } from "react-dom/client";
 import {
   AlertCircle,
@@ -10,6 +17,8 @@ import {
   CalendarDays,
   CheckCircle2,
   ChevronDown,
+  ChevronLeft,
+  ChevronRight,
   CircleDollarSign,
   ClipboardList,
   CreditCard,
@@ -41,7 +50,17 @@ import {
   Sun,
   Download,
 } from "lucide-react";
+import { supabase, supabaseConfigured } from "./supabase";
+import { currencyToNumber, loadWorkspace } from "./workspace";
 import "./styles.css";
+
+const WorkspaceContext = createContext(null);
+
+function useWorkspace() {
+  const workspace = useContext(WorkspaceContext);
+  if (!workspace) throw new Error("Workspace context is not available.");
+  return workspace;
+}
 
 const navItems = [
   { id: "dashboard", label: "Dashboard", icon: LayoutDashboard },
@@ -172,6 +191,94 @@ const payments = [
   },
 ];
 
+const managerCalendarRecords = [
+  {
+    id: "aug-jordan",
+    date: "2026-08-01",
+    monthKey: "2026-08",
+    tenant: "Jordan Miller",
+    property: "14 Willow Crescent · House 01",
+    description: "August rent and utilities",
+    amountCents: 134820,
+    method: "Bank transfer",
+    status: "Paid",
+  },
+  {
+    id: "sep-grace",
+    date: "2026-09-01",
+    monthKey: "2026-09",
+    tenant: "Grace Chen",
+    property: "28 Parkview Road · House 01",
+    description: "September rent",
+    amountCents: 132000,
+    method: "Bank transfer",
+    status: "Paid",
+  },
+  {
+    id: "sep-jordan",
+    date: "2026-09-02",
+    monthKey: "2026-09",
+    tenant: "Jordan Miller",
+    property: "14 Willow Crescent · House 01",
+    description: "September rent",
+    amountCents: 124000,
+    method: "Bank transfer",
+    status: "Paid",
+  },
+  {
+    id: "sep-amina",
+    date: "2026-09-03",
+    monthKey: "2026-09",
+    tenant: "Amina Okafor",
+    property: "14 Willow Crescent · House 02",
+    description: "Partial September rent",
+    amountCents: 70000,
+    method: "Cash",
+    status: "Partial",
+  },
+  {
+    id: "sep-leo",
+    date: "",
+    monthKey: "2026-09",
+    tenant: "Leo Martinez",
+    property: "9 Cedar Lane · House 02",
+    description: "September rent outstanding",
+    amountCents: 0,
+    method: "—",
+    status: "Overdue",
+  },
+  {
+    id: "oct-jordan-due",
+    date: "2026-10-05",
+    monthKey: "2026-10",
+    tenant: "Jordan Miller",
+    property: "14 Willow Crescent · House 01",
+    description: "October rent due",
+    amountCents: 124000,
+    method: "—",
+    status: "Upcoming",
+  },
+];
+
+const jordanCalendarRecords = [
+  {
+    ...managerCalendarRecords[0],
+    amountCents: 134820,
+    description: "August rent and utilities",
+    method: "Bank transfer",
+  },
+  {
+    ...managerCalendarRecords[2],
+    amountCents: 136440,
+    description: "September rent and utilities",
+    method: "Bank transfer",
+  },
+  {
+    ...managerCalendarRecords[5],
+    description: "October rent due",
+  },
+];
+
 const utilityRows = [
   {
     house: "14 Willow · H01",
@@ -238,11 +345,11 @@ function exportPdf(title, headers, rows) {
   );
   win.document.close();
 }
-function exportRentReport() {
+function exportRentReport(paymentRows) {
   exportPdf(
     "Rent Collection Report",
     ["Tenant", "Property", "Date", "Amount", "Method", "Status"],
-    payments.map((p) => [
+    paymentRows.map((p) => [
       p.tenant,
       p.property,
       p.date,
@@ -252,29 +359,37 @@ function exportRentReport() {
     ]),
   );
 }
-function exportTenantBalances() {
+function exportTenantBalances(tenantRows) {
   exportCsv(
     "tenant-balances.csv",
     ["Tenant", "Property", "Status"],
-    tenants.map((t) => [t.name, t.property, t.status]),
+    tenantRows.map((t) => [t.name, t.property, t.status]),
   );
 }
-function exportIncomeReport() {
+function exportIncomeReport({ expected, collected, expenses }) {
   exportPdf(
     "Income and Expense Report",
     ["Metric", "Value"],
     [
-      ["Expected rent", "KSh 5,900"],
-      ["Collected", "KSh 3,260"],
-      ["Operating expenses", "KSh 642"],
-      ["Net collected", "KSh 2,618"],
+      ["Expected rent", formatKes(expected)],
+      ["Collected", formatKes(collected)],
+      ["Operating expenses", formatKes(expenses)],
+      ["Net collected", formatKes(collected - expenses)],
     ],
   );
 }
 
 function MonthPicker({ value, onChange }) {
   const [open, setOpen] = useState(false);
-  const months = ["September 2026", "August 2026", "July 2026", "June 2026"];
+  const months = Array.from({ length: 12 }, (_, offset) => {
+    const month = new Date();
+    month.setDate(1);
+    month.setMonth(month.getMonth() - offset);
+    return month.toLocaleDateString("en-GB", {
+      month: "long",
+      year: "numeric",
+    });
+  });
   return (
     <div className="month-picker">
       <button className="select-button" onClick={() => setOpen(!open)}>
@@ -300,36 +415,251 @@ function MonthPicker({ value, onChange }) {
   );
 }
 
+function RecordsCalendar({ records, audience }) {
+  const today = new Date();
+  const [month, setMonth] = useState(
+    () => new Date(today.getFullYear(), today.getMonth(), 1),
+  );
+  const [selectedDay, setSelectedDay] = useState(null);
+  const monthKey = `${month.getFullYear()}-${String(month.getMonth() + 1).padStart(2, "0")}`;
+  const currentMonthKey = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, "0")}`;
+  const monthRecords = records.filter((record) => record.monthKey === monthKey);
+  const visibleRecords =
+    selectedDay === null
+      ? monthRecords
+      : monthRecords.filter((record) => {
+          if (!record.date) return false;
+          return new Date(`${record.date}T00:00:00`).getDate() === selectedDay;
+        });
+  const firstWeekday = new Date(
+    month.getFullYear(),
+    month.getMonth(),
+    1,
+  ).getDay();
+  const daysInMonth = new Date(
+    month.getFullYear(),
+    month.getMonth() + 1,
+    0,
+  ).getDate();
+  const cellCount = Math.ceil((firstWeekday + daysInMonth) / 7) * 7;
+  const totalReceived = monthRecords.reduce(
+    (total, record) =>
+      total +
+      (record.status === "Paid" || record.status === "Partial"
+        ? record.amountCents
+        : 0),
+    0,
+  );
+  const changeMonth = (offset) => {
+    setMonth(
+      (current) =>
+        new Date(current.getFullYear(), current.getMonth() + offset, 1),
+    );
+    setSelectedDay(null);
+  };
+  const isTenant = audience === "tenant";
+  const formatAmount = (amountCents) =>
+    `KSh ${(amountCents / 100).toLocaleString("en-KE", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+
+  return (
+    <section className={`panel records-calendar ${isTenant ? "tenant-records-calendar" : ""}`}>
+      <div className="panel-header calendar-heading">
+        <div>
+          <div className="eyebrow">{isTenant ? "My account" : "Portfolio"}</div>
+          <h2>{isTenant ? "Monthly payment calendar" : "Monthly records calendar"}</h2>
+          <p>
+            {isTenant
+              ? "Review rent payments and due dates for your home."
+              : "Review recorded rent activity across your properties."}
+          </p>
+        </div>
+        <div className="calendar-month-control">
+          <button
+            className="icon-button"
+            aria-label="Previous month"
+            onClick={() => changeMonth(-1)}
+          >
+            <ChevronLeft size={18} />
+          </button>
+          <strong>
+            {month.toLocaleDateString("en-GB", {
+              month: "long",
+              year: "numeric",
+            })}
+          </strong>
+          <button
+            className="icon-button"
+            aria-label="Next month"
+            disabled={monthKey >= currentMonthKey}
+            onClick={() => changeMonth(1)}
+          >
+            <ChevronRight size={18} />
+          </button>
+        </div>
+      </div>
+      <div className="calendar-summary" aria-live="polite">
+        <div>
+          <span>Records this month</span>
+          <strong>{monthRecords.length}</strong>
+        </div>
+        <div>
+          <span>Received</span>
+          <strong>{formatAmount(totalReceived)}</strong>
+        </div>
+      </div>
+      <div className="calendar-layout">
+        <div className="calendar-month-grid" role="grid" aria-label={month.toLocaleDateString("en-GB", { month: "long", year: "numeric" })}>
+          {["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"].map((day) => (
+            <div className="calendar-weekday" role="columnheader" key={day}>
+              {day}
+            </div>
+          ))}
+          {Array.from({ length: cellCount }, (_, index) => {
+            const day = index - firstWeekday + 1;
+            if (day < 1 || day > daysInMonth)
+              return <div className="calendar-day calendar-day-empty" key={`empty-${index}`} />;
+            const date = `${monthKey}-${String(day).padStart(2, "0")}`;
+            const dayRecords = monthRecords.filter(
+              (record) => (record.calendarDate || record.date) === date,
+            );
+            const isToday =
+              today.getFullYear() === month.getFullYear() &&
+              today.getMonth() === month.getMonth() &&
+              today.getDate() === day;
+            return (
+              <button
+                className={`calendar-day${dayRecords.length ? " has-records" : ""}${selectedDay === day ? " selected" : ""}${isToday ? " is-today" : ""}`}
+                key={date}
+                role="gridcell"
+                aria-label={`${month.toLocaleDateString("en-GB", { month: "long" })} ${day}: ${dayRecords.length} record${dayRecords.length === 1 ? "" : "s"}`}
+                aria-pressed={selectedDay === day}
+                onClick={() =>
+                  setSelectedDay((selected) => (selected === day ? null : day))
+                }
+              >
+                <span>{day}</span>
+                {dayRecords.length > 0 && (
+                  <span className="calendar-day-count">
+                    {dayRecords.length}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </div>
+        <div className="calendar-records">
+          <div className="calendar-records-heading">
+            <strong>
+              {selectedDay === null
+                ? "Monthly activity"
+                : `${month.toLocaleDateString("en-GB", { month: "short" })} ${selectedDay} activity`}
+            </strong>
+            {selectedDay !== null && (
+              <button
+                className="calendar-clear-filter"
+                onClick={() => setSelectedDay(null)}
+              >
+                Show all
+              </button>
+            )}
+          </div>
+          {visibleRecords.length > 0 ? (
+            <div className="calendar-record-list">
+              {visibleRecords.map((record) => (
+                <div className="calendar-record" key={record.id}>
+                  <span
+                    className={`calendar-record-marker ${record.status.toLowerCase()}`}
+                  />
+                  <div className="calendar-record-info">
+                    <strong>{record.tenant}</strong>
+                    <span>{record.description}</span>
+                    <small>
+                      {(record.calendarDate || record.date)
+                        ? new Date(`${record.calendarDate || record.date}T00:00:00`).toLocaleDateString(
+                            "en-GB",
+                            { day: "2-digit", month: "short" },
+                          )
+                        : "Date not recorded"}
+                      {" · "}
+                      {record.property}
+                    </small>
+                  </div>
+                  <div className="calendar-record-value">
+                    <strong>
+                      {record.amountCents > 0
+                        ? formatAmount(record.amountCents)
+                        : "—"}
+                    </strong>
+                    <Badge
+                      tone={
+                        record.status === "Paid"
+                          ? "success"
+                          : record.status === "Partial"
+                            ? "warning"
+                            : record.status === "Overdue"
+                              ? "danger"
+                              : "neutral"
+                      }
+                    >
+                      {record.status}
+                    </Badge>
+                  </div>
+                </div>
+              ))}
+            </div>
+          ) : (
+            <div className="calendar-empty">
+              <CalendarDays size={20} />
+              <span>
+                {monthRecords.length === 0
+                  ? "No records for this month yet."
+                  : "No records on this date. Choose another day or show all."}
+              </span>
+            </div>
+          )}
+        </div>
+      </div>
+    </section>
+  );
+}
+
+const apiBaseUrl = (import.meta.env.VITE_API_URL || "").replace(/\/$/, "");
+function apiUrl(path) {
+  return `${apiBaseUrl}${path}`;
+}
 async function apiRequest(path, body) {
+  const response = await fetch(apiUrl(path), {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  let result;
   try {
-    const response = await fetch(path, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
-    });
-    return await response.json();
+    result = await response.json();
   } catch {
-    return {
-      demo: true,
-      message:
-        "API is not running. Start the app with npm run dev:all for Stripe and Resend connections.",
-    };
+    throw new Error(`The API returned an invalid response (${response.status}).`);
   }
+  if (!response.ok) throw new Error(result.error || response.statusText);
+  return result;
 }
 function RentCheckoutButton({ amountCents, email, tenantId, propertyId }) {
   const [status, setStatus] = useState("");
   const startCheckout = async () => {
     setStatus("Preparing secure checkout…");
-    const result = await apiRequest("/api/create-checkout-session", {
-      amountCents,
-      email,
-      tenantId,
-      propertyId,
-      description: "Residential rent payment",
-      currency: "kes",
-    });
-    if (result.checkoutUrl) window.location.href = result.checkoutUrl;
-    else setStatus(result.message || "Demo checkout ready.");
+    try {
+      const result = await apiRequest("/api/create-checkout-session", {
+        amountCents,
+        email,
+        tenantId,
+        propertyId,
+        description: "Residential rent payment",
+        currency: "kes",
+      });
+      if (result.checkoutUrl) window.location.href = result.checkoutUrl;
+      else setStatus(result.message || "Checkout is not configured.");
+    } catch (error) {
+      setStatus(error.message || "Could not start checkout.");
+    }
   };
   return (
     <div className="checkout-action">
@@ -431,7 +761,51 @@ function Stat({ label, value, detail, icon, tone = "blue" }) {
   );
 }
 
+function ProfileMenu({ onSignOut }) {
+  const { profile, user } = useWorkspace();
+  const [open, setOpen] = useState(false);
+  const displayName = profile.full_name || user.email || "Property manager";
+  return (
+    <div className="profile-menu-wrap">
+      <button
+        className="profile-chip"
+        type="button"
+        aria-haspopup="menu"
+        aria-expanded={open}
+        onClick={() => setOpen((current) => !current)}
+      >
+        <span className="avatar avatar-sm">{initials(displayName)}</span>
+        <span className="profile-copy">
+          <strong>{displayName}</strong>
+          <small>{profile.role === "tenant" ? "Tenant" : "Property manager"}</small>
+        </span>
+        <ChevronDown size={15} />
+      </button>
+      {open && (
+        <div className="profile-menu" role="menu">
+          <div className="profile-menu-account">
+            <strong>{displayName}</strong>
+            <span>{user.email}</span>
+            <small>{profile.role === "tenant" ? "Tenant account" : "Property manager account"}</small>
+          </div>
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              setOpen(false);
+              onSignOut();
+            }}
+          >
+            <LogOut size={15} /> Sign out
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
 function Header({ title, subtitle, onMenu, onAdd }) {
+  const { signOut } = useWorkspace();
   return (
     <header className="topbar">
       <button
@@ -446,25 +820,7 @@ function Header({ title, subtitle, onMenu, onAdd }) {
         <p>{subtitle}</p>
       </div>
       <div className="topbar-actions">
-        <button
-          className="icon-button notification"
-          aria-label="Notifications"
-          onClick={() => alert("You have 3 workspace notifications.")}
-        >
-          <Bell size={19} />
-          <span>3</span>
-        </button>
-        <button
-          className="profile-chip"
-          onClick={() => alert("Signed in as Alex Smith · Property manager")}
-        >
-          <span className="avatar avatar-sm">AS</span>
-          <span className="profile-copy">
-            <strong>Alex Smith</strong>
-            <small>Property manager</small>
-          </span>
-          <ChevronDown size={15} />
-        </button>
+        <ProfileMenu onSignOut={signOut} />
         {onAdd && (
           <button className="button button-primary" onClick={onAdd}>
             <Plus size={17} /> Add new
@@ -476,11 +832,32 @@ function Header({ title, subtitle, onMenu, onAdd }) {
 }
 
 function Analytics() {
-  const [month, setMonth] = useState("September 2026");
-  const collected = 3260;
-  const pending = 2640;
-  const total = collected + pending;
-  const collectedPct = Math.round((collected / total) * 100);
+  const { tenants: tenantRows, payments: paymentRows, expenses: expenseRows } = useWorkspace();
+  const [month, setMonth] = useState(() =>
+    new Date().toLocaleDateString("en-GB", { month: "long", year: "numeric" }),
+  );
+  const monthDate = new Date(`${month} 1`);
+  const monthKey = Number.isNaN(monthDate.getTime())
+    ? new Date().toISOString().slice(0, 7)
+    : `${monthDate.getFullYear()}-${String(monthDate.getMonth() + 1).padStart(2, "0")}`;
+  const rows = paymentRows.filter((payment) => payment.rent_month?.slice(0, 7) === monthKey);
+  const expected = tenantRows.reduce((sum, tenant) => sum + tenant.monthlyRent, 0);
+  const collected = rows
+    .filter((payment) => ["Paid", "Partial"].includes(payment.status))
+    .reduce((sum, payment) => sum + Number(payment.amount || 0), 0);
+  const pending = Math.max(0, expected - collected);
+  const total = expected;
+  const collectedPct = total
+    ? Math.min(100, Math.round((collected / total) * 100))
+    : 0;
+  const houseRows = tenantRows.map((tenant) => {
+    const payment = rows.find((row) => row.tenant_id === tenant.id);
+    return {
+      tenant,
+      amount: payment?.amount || "KSh 0",
+      status: payment?.status || "Upcoming",
+    };
+  });
   return (
     <>
       <Header
@@ -500,22 +877,22 @@ function Analytics() {
         <section className="stats-grid">
           <Stat
             label="Total rent expected"
-            value="KSh 5,900"
+            value={formatKes(expected)}
             detail={`For ${month}`}
             icon="wallet"
             tone="blue"
           />
           <Stat
             label="Collected rent"
-            value="KSh 3,260"
+            value={formatKes(collected)}
             detail={`${collectedPct}% collected`}
             icon="check"
             tone="green"
           />
           <Stat
             label="Pending balances"
-            value="KSh 2,640"
-            detail="2 accounts need follow-up"
+            value={formatKes(pending)}
+            detail={`${rows.filter((payment) => ["Partial", "Overdue"].includes(payment.status)).length} accounts need follow-up`}
             icon="alert"
             tone="amber"
           />
@@ -534,9 +911,7 @@ function Analytics() {
                 <h2>Collected vs pending</h2>
                 <p>Rent collection status for {month}</p>
               </div>
-              <Badge tone="neutral">
-                KSh {total.toLocaleString()} expected
-              </Badge>
+              <Badge tone="neutral">{formatKes(total)} expected</Badge>
             </div>
             <div className="comparison-chart">
               <div className="comparison-axis">
@@ -547,18 +922,18 @@ function Analytics() {
               </div>
               <div className="comparison-bars">
                 <div className="comparison-group">
-                  <div className="bar-value collected-value">KSh 3,260</div>
+                  <div className="bar-value collected-value">{formatKes(collected)}</div>
                   <div
                     className="analytics-bar collected-bar"
-                    style={{ height: "54%" }}
+                    style={{ height: `${total ? Math.max(0, Math.min(100, (collected / total) * 100)) : 0}%` }}
                   />
                   <strong>Collected</strong>
                 </div>
                 <div className="comparison-group">
-                  <div className="bar-value pending-value">KSh 2,640</div>
+                  <div className="bar-value pending-value">{formatKes(pending)}</div>
                   <div
                     className="analytics-bar pending-bar"
-                    style={{ height: "44%" }}
+                    style={{ height: `${total ? Math.max(0, Math.min(100, (pending / total) * 100)) : 0}%` }}
                   />
                   <strong>Pending</strong>
                 </div>
@@ -568,17 +943,17 @@ function Analytics() {
               <div>
                 <span className="dot dot-blue" />
                 <span>Collected rent</span>
-                <strong>KSh 3,260</strong>
+                <strong>{formatKes(collected)}</strong>
               </div>
               <div>
                 <span className="dot dot-amber" />
                 <span>Pending balances</span>
-                <strong>KSh 2,640</strong>
+                <strong>{formatKes(pending)}</strong>
               </div>
               <div>
                 <span className="dot dot-gray" />
                 <span>Expected rent</span>
-                <strong>KSh 5,900</strong>
+                <strong>{formatKes(expected)}</strong>
               </div>
             </div>
           </section>
@@ -590,38 +965,14 @@ function Analytics() {
               </div>
             </div>
             <div className="house-collection-list">
-              <div>
-                <div>
-                  <strong>14 Willow · House 01</strong>
-                  <span>Jordan Miller</span>
+              {houseRows.map(({ tenant, amount, status }) => (
+                <div key={tenant.id}>
+                  <div><strong>{tenant.property}</strong><span>{tenant.name}</span></div>
+                  <b>{amount}</b>
+                  <Badge tone={statusTone(status)}>{status}</Badge>
                 </div>
-                <b>KSh 1,240</b>
-                <Badge tone="success">Paid</Badge>
-              </div>
-              <div>
-                <div>
-                  <strong>14 Willow · House 02</strong>
-                  <span>Amina Okafor</span>
-                </div>
-                <b>KSh 700</b>
-                <Badge tone="warning">Partial</Badge>
-              </div>
-              <div>
-                <div>
-                  <strong>9 Cedar · House 02</strong>
-                  <span>Leo Martinez</span>
-                </div>
-                <b>KSh 0</b>
-                <Badge tone="danger">Pending</Badge>
-              </div>
-              <div>
-                <div>
-                  <strong>28 Parkview · House 01</strong>
-                  <span>Grace Chen</span>
-                </div>
-                <b>KSh 1,320</b>
-                <Badge tone="success">Paid</Badge>
-              </div>
+              ))}
+              {houseRows.length === 0 && <p className="calendar-empty">No tenant records to report.</p>}
             </div>
           </section>
         </div>
@@ -631,10 +982,7 @@ function Analytics() {
           </div>
           <div>
             <strong>Follow-up recommendation</strong>
-            <p>
-              Pending balances total KSh 2,640. Contact Amina Okafor about the
-              partial balance and Leo Martinez about the overdue rent.
-            </p>
+            <p>Pending balances total {formatKes(pending)} for {month}. Follow up with tenants who have partial or overdue records.</p>
           </div>
           <button
             className="text-button"
@@ -649,12 +997,47 @@ function Analytics() {
 }
 
 function Dashboard({ setPage, onAdd }) {
-  const [period, setPeriod] = useState("September 2026");
+  const {
+    profile,
+    properties: propertyRows,
+    tenants: tenantRows,
+    payments: paymentRows,
+    maintenanceRequests,
+  } = useWorkspace();
+  const [period, setPeriod] = useState(() =>
+    new Date().toLocaleDateString("en-GB", { month: "long", year: "numeric" }),
+  );
+  const periodDate = new Date(`${period} 1`);
+  const periodKey = Number.isNaN(periodDate.getTime())
+    ? new Date().toISOString().slice(0, 7)
+    : `${periodDate.getFullYear()}-${String(periodDate.getMonth() + 1).padStart(2, "0")}`;
+  const periodPayments = paymentRows.filter(
+    (payment) => payment.rent_month?.slice(0, 7) === periodKey,
+  );
+  const occupiedProperties = propertyRows.filter((property) =>
+    tenantRows.some((tenant) => tenant.property_id === property.id),
+  );
+  const expectedRent = occupiedProperties.reduce(
+    (total, property) => total + Number(property.monthly_rent || 0),
+    0,
+  );
+  const collectedRent = periodPayments
+    .filter((payment) => ["Paid", "Partial"].includes(payment.status))
+    .reduce((total, payment) => total + Number(payment.amount || 0), 0);
+  const outstandingRent = Math.max(0, expectedRent - collectedRent);
+  const collectionRate = expectedRent
+    ? Math.min(100, (collectedRent / expectedRent) * 100)
+    : 0;
+  const attentionPayments = periodPayments.filter((payment) =>
+    ["Partial", "Overdue"].includes(payment.status),
+  );
+  const propertyCount = propertyRows.length;
+  const vacantCount = propertyCount - occupiedProperties.length;
   return (
     <>
       <Header
-        title="Good morning, Alex"
-        subtitle="Here is your portfolio overview for September 2026."
+        title={`Good morning, ${(profile.full_name || "Manager").split(" ")[0]}`}
+        subtitle={`Here is your portfolio overview for ${period}.`}
         onAdd={onAdd}
       />
       <div className="content-body dashboard-body">
@@ -665,29 +1048,29 @@ function Dashboard({ setPage, onAdd }) {
         <section className="stats-grid">
           <Stat
             label="Total properties"
-            value="5"
-            detail="4 occupied · 1 vacant"
+            value={String(propertyCount)}
+            detail={`${occupiedProperties.length} occupied · ${vacantCount} vacant`}
             icon="home"
             tone="blue"
           />
           <Stat
             label="Expected rent"
-            value="KSh 5,900"
-            detail="For September 2026"
+            value={formatKes(expectedRent)}
+            detail={`For ${period}`}
             icon="wallet"
             tone="green"
           />
           <Stat
             label="Collected so far"
-            value="KSh 3,260"
-            detail="55.3% of expected rent"
+            value={formatKes(collectedRent)}
+            detail={`${collectionRate.toFixed(1)}% of expected rent`}
             icon="check"
             tone="teal"
           />
           <Stat
             label="Outstanding"
-            value="KSh 2,640"
-            detail="2 payments need attention"
+            value={formatKes(outstandingRent)}
+            detail={`${attentionPayments.length} payments need attention`}
             icon="alert"
             tone="amber"
           />
@@ -707,34 +1090,31 @@ function Dashboard({ setPage, onAdd }) {
               </button>
             </div>
             <div className="collection-total">
-              <strong>KSh 3,260</strong>
-              <span>of KSh 5,900 expected</span>
-              <span className="positive">
-                <ArrowUpRight size={13} /> 8.4% vs last month
-              </span>
+              <strong>{formatKes(collectedRent)}</strong>
+              <span>of {formatKes(expectedRent)} expected</span>
             </div>
             <div className="progress">
-              <div style={{ width: "55.3%" }} />
+              <div style={{ width: `${collectionRate}%` }} />
             </div>
             <div className="progress-meta">
-              <span>55.3% collected</span>
-              <span>Due by 05 Sep</span>
+              <span>{collectionRate.toFixed(1)}% collected</span>
+              <span>{period}</span>
             </div>
             <div className="mini-rows">
               <div>
                 <span>Paid in full</span>
-                <strong>KSh 2,560</strong>
-                <em>2 tenants</em>
+                <strong>{formatKes(periodPayments.filter((p) => p.status === "Paid").reduce((sum, p) => sum + Number(p.amount || 0), 0))}</strong>
+                <em>{periodPayments.filter((p) => p.status === "Paid").length} payments</em>
               </div>
               <div>
                 <span>Partial payment</span>
-                <strong>KSh 700</strong>
-                <em>1 tenant</em>
+                <strong>{formatKes(periodPayments.filter((p) => p.status === "Partial").reduce((sum, p) => sum + Number(p.amount || 0), 0))}</strong>
+                <em>{periodPayments.filter((p) => p.status === "Partial").length} payments</em>
               </div>
               <div>
                 <span>Outstanding</span>
-                <strong>KSh 2,640</strong>
-                <em>2 tenants</em>
+                <strong>{formatKes(outstandingRent)}</strong>
+                <em>{attentionPayments.length} payments need follow-up</em>
               </div>
             </div>
           </div>
@@ -751,7 +1131,7 @@ function Dashboard({ setPage, onAdd }) {
             <div className="occupancy-wrap">
               <div className="donut">
                 <div>
-                  <strong>80%</strong>
+                  <strong>{propertyCount ? Math.round((occupiedProperties.length / propertyCount) * 100) : 0}%</strong>
                   <span>occupied</span>
                 </div>
               </div>
@@ -759,12 +1139,12 @@ function Dashboard({ setPage, onAdd }) {
                 <div>
                   <i className="dot dot-blue" />
                   <span>Occupied</span>
-                  <strong>4 houses</strong>
+                  <strong>{occupiedProperties.length} houses</strong>
                 </div>
                 <div>
                   <i className="dot dot-gray" />
                   <span>Vacant</span>
-                  <strong>1 house</strong>
+                  <strong>{vacantCount} houses</strong>
                 </div>
                 <button
                   className="link-row"
@@ -791,28 +1171,25 @@ function Dashboard({ setPage, onAdd }) {
               </button>
             </div>
             <div className="attention-list">
-              <div className="attention-row">
+              {attentionPayments.map((payment) => (
+                <div className="attention-row" key={payment.id}>
                 <span className="attention-icon amber">
                   <Wallet size={16} />
                 </span>
                 <div>
-                  <strong>Amina Okafor</strong>
-                  <span>Partial payment · 14 Willow Crescent H02</span>
+                  <strong>{payment.tenant}</strong>
+                  <span>{payment.status} payment · {payment.property}</span>
                 </div>
-                <b>KSh 480 due</b>
+                <b>{payment.amount}</b>
                 <button className="row-action">Remind</button>
-              </div>
-              <div className="attention-row">
-                <span className="attention-icon red">
-                  <AlertCircle size={16} />
-                </span>
-                <div>
-                  <strong>Leo Martinez</strong>
-                  <span>September rent overdue · 9 Cedar Lane H02</span>
                 </div>
-                <b>KSh 1,110 due</b>
-                <button className="row-action">Contact</button>
-              </div>
+              ))}
+              {attentionPayments.length === 0 && (
+                <div className="tenant-maintenance-empty">
+                  <CheckCircle2 size={17} />
+                  <span>No payment follow-ups for {period}.</span>
+                </div>
+              )}
             </div>
           </div>
           <div className="panel">
@@ -826,26 +1203,21 @@ function Dashboard({ setPage, onAdd }) {
               </button>
             </div>
             <div className="upcoming-list">
-              <div>
-                <span className="date-box">
-                  <b>15</b>
-                  <small>SEP</small>
-                </span>
-                <div>
-                  <strong>Water readings due</strong>
-                  <span>4 properties · Utility cycle</span>
+              {maintenanceRequests.slice(0, 3).map((request) => (
+                <div key={request.id}>
+                  <span className="date-box">
+                    <b>{new Date(request.created_at).getDate()}</b>
+                    <small>{new Date(request.created_at).toLocaleDateString("en-GB", { month: "short" })}</small>
+                  </span>
+                  <div>
+                    <strong>{request.message}</strong>
+                    <span>{request.tenantName} · {request.status}</span>
+                  </div>
                 </div>
-              </div>
-              <div>
-                <span className="date-box">
-                  <b>30</b>
-                  <small>SEP</small>
-                </span>
-                <div>
-                  <strong>Lease renewal</strong>
-                  <span>Leo Martinez · 9 Cedar Lane</span>
-                </div>
-              </div>
+              ))}
+              {maintenanceRequests.length === 0 && (
+                <div className="calendar-empty">No maintenance requests yet.</div>
+              )}
             </div>
           </div>
         </section>
@@ -862,15 +1234,20 @@ function Dashboard({ setPage, onAdd }) {
               View all properties <ArrowUpRight size={15} />
             </button>
           </div>
-          <PropertyTable compact />
+          <PropertyTable compact rows={propertyRows.slice(0, 4)} />
         </section>
+        <RecordsCalendar records={paymentRows.map((payment) => ({
+          ...payment,
+          date: payment.calendarDate,
+          description: payment.description || "Rent payment",
+        }))} audience="manager" />
       </div>
     </>
   );
 }
 
 function PropertyTable({ compact = false, rows: customRows, onEdit }) {
-  const rows = customRows || (compact ? properties.slice(0, 4) : properties);
+  const rows = customRows || [];
   return (
     <div className="table-scroll">
       <table>
@@ -887,7 +1264,7 @@ function PropertyTable({ compact = false, rows: customRows, onEdit }) {
         </thead>
         <tbody>
           {rows.map((row) => (
-            <tr key={row.code}>
+            <tr key={row.id || row.code}>
               <td>
                 <div className="table-primary">
                   <span className="property-mark">
@@ -931,21 +1308,17 @@ function PropertyTable({ compact = false, rows: customRows, onEdit }) {
 }
 
 function Properties() {
+  const { properties: propertyRows, user, reloadWorkspace } = useWorkspace();
   const [query, setQuery] = useState("");
-  const [propertyRows, setPropertyRows] = useState(
-    properties.map((p) => ({
-      ...p,
-      houseName: p.houseName || p.unit,
-      purpose: p.purpose || "Residential rental",
-    })),
-  );
   const [editing, setEditing] = useState(null);
+  const [saveError, setSaveError] = useState("");
+  const [saving, setSaving] = useState(false);
   const [draft, setDraft] = useState({
     address: "",
     houseName: "",
-    tenant: "",
     purpose: "Residential rental",
     rent: "KSh 0",
+    leaseEnd: "",
   });
   const filtered = propertyRows.filter((p) =>
     `${p.address} ${p.houseName} ${p.tenant} ${p.purpose}`
@@ -953,46 +1326,57 @@ function Properties() {
       .includes(query.toLowerCase()),
   );
   const openEditor = (row) => {
-    setEditing(row.code);
+    setEditing(row.id);
     setDraft({
       address: row.address,
       houseName: row.houseName || row.unit,
-      tenant: row.tenant,
       purpose: row.purpose || "Residential rental",
       rent: row.rent,
+      leaseEnd: row.lease_end || "",
     });
   };
   const addProperty = () => {
-    const code = `HS-${String(propertyRows.length + 1).padStart(3, "0")}`;
-    setEditing(code);
+    setEditing("new");
+    setSaveError("");
     setDraft({
       address: "",
       houseName: "House 01",
-      tenant: "No tenant assigned",
       purpose: "Residential rental",
       rent: "KSh 0",
+      leaseEnd: "",
     });
   };
-  const saveProperty = (e) => {
+  const saveProperty = async (e) => {
     e.preventDefault();
-    if (editing && propertyRows.some((p) => p.code === editing))
-      setPropertyRows(
-        propertyRows.map((p) =>
-          p.code === editing ? { ...p, ...draft, unit: draft.houseName } : p,
-        ),
-      );
-    else
-      setPropertyRows([
-        {
-          code: editing,
-          ...draft,
-          unit: draft.houseName,
-          status: draft.tenant === "No tenant assigned" ? "Vacant" : "Occupied",
-          lease: "—",
-        },
-        ...propertyRows,
-      ]);
-    setEditing(null);
+    setSaving(true);
+    setSaveError("");
+    try {
+      const values = {
+        address: draft.address.trim(),
+        house_name: draft.houseName.trim(),
+        purpose: draft.purpose.trim(),
+        monthly_rent: currencyToNumber(draft.rent),
+        lease_end: draft.leaseEnd || null,
+      };
+      const result =
+        editing === "new"
+          ? await supabase.from("properties").insert({
+              ...values,
+              manager_id: user.id,
+              code: `HS-${crypto.randomUUID().slice(0, 8).toUpperCase()}`,
+            })
+          : await supabase
+              .from("properties")
+              .update(values)
+              .eq("id", editing);
+      if (result.error) throw result.error;
+      await reloadWorkspace();
+      setEditing(null);
+    } catch (error) {
+      setSaveError(error.message || "Could not save this property.");
+    } finally {
+      setSaving(false);
+    }
   };
   return (
     <>
@@ -1129,9 +1513,7 @@ function Properties() {
               <div>
                 <div className="eyebrow">Manager edit</div>
                 <h2>
-                  {propertyRows.some((p) => p.code === editing)
-                    ? "Edit house and client"
-                    : "Add house"}
+                  {editing === "new" ? "Add house" : "Edit house"}
                 </h2>
               </div>
               <button
@@ -1143,7 +1525,7 @@ function Properties() {
               </button>
             </div>
             <p className="modal-copy">
-              Update the house name, client and what the rental is for.
+              Update the house details, rental terms, and lease end date.
             </p>
             <div className="form-two">
               <label>
@@ -1170,15 +1552,6 @@ function Properties() {
               </label>
             </div>
             <label>
-              Client / tenant
-              <input
-                required
-                value={draft.tenant}
-                onChange={(e) => setDraft({ ...draft, tenant: e.target.value })}
-                placeholder="Client or tenant name"
-              />
-            </label>
-            <label>
               What is this rental for?
               <input
                 required
@@ -1198,6 +1571,21 @@ function Properties() {
                 placeholder="KSh 45,000"
               />
             </label>
+            <label>
+              Lease ends
+              <input
+                type="date"
+                value={draft.leaseEnd}
+                onChange={(e) =>
+                  setDraft({ ...draft, leaseEnd: e.target.value })
+                }
+              />
+            </label>
+            {saveError && (
+              <div className="form-error" role="alert">
+                <AlertCircle size={15} /> {saveError}
+              </div>
+            )}
             <div className="modal-actions">
               <button
                 type="button"
@@ -1206,8 +1594,12 @@ function Properties() {
               >
                 Cancel
               </button>
-              <button type="submit" className="button button-primary">
-                <CheckCircle2 size={15} /> Save house
+              <button
+                type="submit"
+                className="button button-primary"
+                disabled={saving}
+              >
+                <CheckCircle2 size={15} /> {saving ? "Saving…" : "Save house"}
               </button>
             </div>
           </form>
@@ -1218,19 +1610,25 @@ function Properties() {
 }
 
 function Tenants() {
+  const {
+    tenants: tenantRecords,
+    properties: propertyRecords,
+    user,
+    reloadWorkspace,
+  } = useWorkspace();
   const [query, setQuery] = useState("");
   const [tenantFilter, setTenantFilter] = useState("All tenants");
-  const [tenantRecords, setTenantRecords] = useState(() =>
-    tenants.map((tenant) => ({ ...tenant, id: tenant.name })),
-  );
   const [showAddForm, setShowAddForm] = useState(false);
   const [selectedTenant, setSelectedTenant] = useState(null);
+  const [notice, setNotice] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState("");
   const [draft, setDraft] = useState({
     name: "",
     contact: "",
-    property: "",
+    phone: "",
+    property_id: "",
     since: "",
-    status: "Up to date",
   });
   const normalizedQuery = query.trim().toLowerCase();
   const filtered = tenantRecords.filter((tenant) => {
@@ -1243,26 +1641,63 @@ function Tenants() {
   });
   const saveTenant = (event) => {
     event.preventDefault();
-    const newTenant = {
-      ...draft,
-      id: `tenant-${Date.now()}`,
-      initials: draft.name
-        .trim()
-        .split(/\s+/)
-        .map((part) => part[0])
-        .join("")
-        .slice(0, 2)
-        .toUpperCase(),
-    };
-    setTenantRecords((current) => [newTenant, ...current]);
-    setDraft({
-      name: "",
-      contact: "",
-      property: "",
-      since: "",
-      status: "Up to date",
-    });
-    setShowAddForm(false);
+    setSaving(true);
+    setSaveError("");
+    setNotice("");
+    void (async () => {
+      try {
+        const { data, error } = await supabase
+          .from("tenants")
+          .insert({
+            manager_id: user.id,
+            full_name: draft.name.trim(),
+            email: draft.contact.trim().toLowerCase(),
+            phone: draft.phone.trim() || null,
+            property_id: draft.property_id,
+            lease_start: draft.since || null,
+          })
+          .select("id, full_name, email")
+          .single();
+        if (error) throw error;
+        await reloadWorkspace();
+        setShowAddForm(false);
+        setDraft({
+          name: "",
+          contact: "",
+          phone: "",
+          property_id: "",
+          since: "",
+        });
+        await inviteTenant({ id: data.id });
+      } catch (error) {
+        setSaveError(error.message || "Could not save the tenant record.");
+      } finally {
+        setSaving(false);
+      }
+    })();
+  };
+  const inviteTenant = async (tenant) => {
+    setNotice("");
+    try {
+      const { data, error } = await supabase.auth.getSession();
+      if (error) throw error;
+      if (!data.session) throw new Error("Your session has expired. Sign in again.");
+      const response = await fetch(apiUrl("/api/tenants/invite"), {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${data.session.access_token}`,
+        },
+        body: JSON.stringify({ tenantId: tenant.id }),
+      });
+      const invitation = await response.json();
+      if (!response.ok)
+        throw new Error(invitation.error || "Could not invite this tenant.");
+      setNotice(invitation.message);
+      await reloadWorkspace();
+    } catch (error) {
+      setNotice(`Invitation failed: ${error.message}`);
+    }
   };
   return (
     <>
@@ -1294,6 +1729,7 @@ function Tenants() {
                 <option>Up to date</option>
                 <option>Partial payment</option>
                 <option>Overdue</option>
+                <option>No payment record</option>
               </select>
             </label>
             <button
@@ -1325,6 +1761,11 @@ function Tenants() {
         <p className="tenant-results" aria-live="polite">
           Showing {filtered.length} of {tenantRecords.length} tenants
         </p>
+        {notice && (
+          <div className="tenant-notice" role="status">
+            {notice}
+          </div>
+        )}
         <div className="tenant-grid">
           {filtered.map((t) => (
             <article className="tenant-card" key={t.id}>
@@ -1355,6 +1796,14 @@ function Tenants() {
               >
                 View tenant details <ArrowUpRight size={14} />
               </button>
+              {!t.auth_user_id && (
+                <button
+                  className="tenant-card-action invite-action"
+                  onClick={() => inviteTenant(t)}
+                >
+                  <Mail size={14} /> Send login invitation
+                </button>
+              )}
             </article>
           ))}
         </div>
@@ -1398,8 +1847,7 @@ function Tenants() {
                 </button>
               </div>
               <p className="modal-copy">
-                Add a tenant to this local workspace. Their record will appear
-                in the tenant directory immediately.
+                Add a tenant record and send them a secure sign-in invitation.
               </p>
               <label>
                 Full name
@@ -1429,20 +1877,20 @@ function Tenants() {
                 Property / unit
                 <select
                   required
-                  value={draft.property}
+                  value={draft.property_id}
                   onChange={(event) =>
-                    setDraft({ ...draft, property: event.target.value })
+                    setDraft({ ...draft, property_id: event.target.value })
                   }
                 >
                   <option value="">Choose a property</option>
-                  {properties
-                    .filter((property) => property.status === "Occupied")
+                  {propertyRecords
+                    .filter((property) => property.status === "Vacant")
                     .map((property) => (
                       <option
-                        key={property.code}
-                        value={`${property.address} · ${property.unit}`}
+                        key={property.id}
+                        value={property.id}
                       >
-                        {property.address} · {property.unit}
+                        {property.address} · {property.house_name}
                       </option>
                     ))}
                 </select>
@@ -1452,27 +1900,30 @@ function Tenants() {
                   Tenant since
                   <input
                     required
+                    type="date"
                     value={draft.since}
                     onChange={(event) =>
                       setDraft({ ...draft, since: event.target.value })
                     }
-                    placeholder="e.g. Oct 2026"
                   />
                 </label>
                 <label>
-                  Payment status
-                  <select
-                    value={draft.status}
+                  Phone (optional)
+                  <input
+                    type="tel"
+                    value={draft.phone}
                     onChange={(event) =>
-                      setDraft({ ...draft, status: event.target.value })
+                      setDraft({ ...draft, phone: event.target.value })
                     }
-                  >
-                    <option>Up to date</option>
-                    <option>Partial payment</option>
-                    <option>Overdue</option>
-                  </select>
+                    placeholder="+254 7XX XXX XXX"
+                  />
                 </label>
               </div>
+              {saveError && (
+                <div className="form-error" role="alert">
+                  <AlertCircle size={15} /> {saveError}
+                </div>
+              )}
               <div className="modal-actions">
                 <button
                   type="button"
@@ -1481,8 +1932,12 @@ function Tenants() {
                 >
                   Cancel
                 </button>
-                <button type="submit" className="button button-primary">
-                  <Plus size={15} /> Add tenant
+                <button
+                  type="submit"
+                  className="button button-primary"
+                  disabled={saving}
+                >
+                  <Plus size={15} /> {saving ? "Saving…" : "Add tenant"}
                 </button>
               </div>
             </form>
@@ -1549,94 +2004,117 @@ function Tenants() {
 }
 
 function Payments() {
+  const { payments: paymentRows, tenants: tenantRows, user, reloadWorkspace } =
+    useWorkspace();
   const [query, setQuery] = useState("");
-  const [paymentMonth, setPaymentMonth] = useState("September 2026");
-  const [paymentMethod, setPaymentMethod] = useState("Stripe Checkout");
-  const [notice, setNotice] = useState("");
-  const filtered = payments.filter((p) =>
+  const [paymentMonth, setPaymentMonth] = useState(() =>
+    new Date().toLocaleDateString("en-GB", { month: "long", year: "numeric" }),
+  );
+  const [showForm, setShowForm] = useState(false);
+  const [saveError, setSaveError] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [draft, setDraft] = useState({
+    tenant_id: "",
+    payment_date: new Date().toISOString().slice(0, 10),
+    rent_month: new Date().toISOString().slice(0, 7) + "-01",
+    amount: "",
+    method: "Bank transfer",
+    status: "paid",
+    description: "Rent payment",
+  });
+  const paymentDate = new Date(`${paymentMonth} 1`);
+  const selectedMonth = Number.isNaN(paymentDate.getTime())
+    ? new Date().toISOString().slice(0, 7)
+    : `${paymentDate.getFullYear()}-${String(paymentDate.getMonth() + 1).padStart(2, "0")}`;
+  const monthPayments = paymentRows.filter(
+    (payment) => payment.rent_month?.slice(0, 7) === selectedMonth,
+  );
+  const filtered = monthPayments.filter((p) =>
     `${p.tenant} ${p.property}`.toLowerCase().includes(query.toLowerCase()),
   );
-  const sendReminder = async () => {
-    setNotice("Sending rent reminder…");
-    const result = await sendTenantNotification({
-      type: "rent_due",
-      to: "jordan.miller@email.com",
-      tenantName: "Jordan Miller",
-      property: "14 Willow Crescent · House 01",
-      dueDate: "05 October 2026",
-      amount: "KSh 1,240.00",
-    });
-    setNotice(
-      result.delivered
-        ? "Rent reminder sent through Resend."
-        : result.message || "Demo reminder prepared.",
-    );
+  const monthCollected = monthPayments
+    .filter((p) => ["Paid", "Partial"].includes(p.status))
+    .reduce((sum, p) => sum + Number(p.amount || 0), 0);
+  const monthExpected = tenantRows.reduce((sum, tenant) => sum + tenant.monthlyRent, 0);
+  const savePayment = async (event) => {
+    event.preventDefault();
+    setSaving(true);
+    setSaveError("");
+    try {
+      const tenant = tenantRows.find((row) => row.id === draft.tenant_id);
+      if (!tenant) throw new Error("Choose a tenant for this payment.");
+      const { error } = await supabase.from("payments").insert({
+        manager_id: user.id,
+        tenant_id: tenant.id,
+        property_id: tenant.property_id,
+        rent_month: `${draft.rent_month.slice(0, 7)}-01`,
+        payment_date: draft.payment_date || null,
+        amount: currencyToNumber(draft.amount),
+        method: draft.method,
+        status: draft.status,
+        description: draft.description.trim() || "Rent payment",
+      });
+      if (error) throw error;
+      await reloadWorkspace();
+      setShowForm(false);
+      setDraft({
+        tenant_id: "",
+        payment_date: new Date().toISOString().slice(0, 10),
+        rent_month: new Date().toISOString().slice(0, 7) + "-01",
+        amount: "",
+        method: "Bank transfer",
+        status: "paid",
+        description: "Rent payment",
+      });
+    } catch (error) {
+      setSaveError(error.message || "Could not save this payment.");
+    } finally {
+      setSaving(false);
+    }
   };
   return (
     <>
       <Header
         title="Payments"
         subtitle="Record rent payments and follow up on outstanding balances."
-        onAdd={() =>
-          alert("Payment form is ready to connect to your database.")
-        }
+        onAdd={() => setShowForm(true)}
       />
       <div className="content-body">
         <div className="stats-strip">
           <Stat
             label="Collected this month"
-            value="KSh 3,260"
-            detail="55.3% of expected"
+            value={formatKes(monthCollected)}
+            detail={`${monthPayments.length} records for ${paymentMonth}`}
             icon="check"
             tone="green"
           />
           <Stat
             label="Pending collection"
-            value="KSh 1,590"
-            detail="2 tenants"
+            value={formatKes(Math.max(0, monthExpected - monthCollected))}
+            detail={`${tenantRows.length} tenant accounts`}
             icon="wallet"
             tone="amber"
           />
           <Stat
             label="Overdue"
-            value="KSh 1,110"
-            detail="Leo Martinez"
+            value={formatKes(monthPayments.filter((p) => p.status === "Overdue").reduce((sum, p) => sum + Number(p.amount || 0), 0))}
+            detail={`${monthPayments.filter((p) => p.status === "Overdue").length} overdue records`}
             icon="alert"
             tone="red"
           />
         </div>
         <section className="payment-gateway-panel">
           <div>
-            <div className="eyebrow">Online rent collection · KSh</div>
-            <h2>Choose how the tenant pays</h2>
+            <div className="eyebrow">Rent collection · KSh</div>
+            <h2>Record a payment received</h2>
             <p>
-              Use Stripe Checkout, M-Pesa, Pochi la Biashara, bank transfer or
-              cash.
+              Save verified rent receipts to your persistent rental register.
             </p>
           </div>
           <div className="gateway-actions">
-            <select
-              className="payment-method-select"
-              value={paymentMethod}
-              onChange={(e) => setPaymentMethod(e.target.value)}
-            >
-              <option>Stripe Checkout</option>
-              <option>M-Pesa</option>
-              <option>Pochi la Biashara</option>
-              <option>Bank transfer</option>
-              <option>Cash</option>
-            </select>
-            <PaymentMethodButton
-              method={paymentMethod}
-              amountCents={124000}
-              email="jordan.miller@email.com"
-              tenantId="tenant-jordan"
-              propertyId="HS-001"
-            />
-            <button className="button button-secondary" onClick={sendReminder}>
-              <Bell size={15} /> Send due reminder
+            <button className="button button-primary" onClick={() => setShowForm(true)}>
+              <Plus size={15} /> Record payment
             </button>
-            {notice && <span className="action-status">{notice}</span>}
           </div>
         </section>
         <div className="page-toolbar">
@@ -1654,9 +2132,9 @@ function Payments() {
               className="filter-button"
               onClick={() =>
                 exportCsv(
-                  "payments-september-2026.csv",
+                  `payments-${selectedMonth}.csv`,
                   ["Tenant", "Property", "Date", "Amount", "Method", "Status"],
-                  payments.map((p) => [
+                  filtered.map((p) => [
                     p.tenant,
                     p.property,
                     p.date,
@@ -1673,9 +2151,9 @@ function Payments() {
               className="filter-button"
               onClick={() =>
                 exportPdf(
-                  "September 2026 Payments",
+                  `${paymentMonth} Payments`,
                   ["Tenant", "Property", "Date", "Amount", "Method", "Status"],
-                  payments.map((p) => [
+                  filtered.map((p) => [
                     p.tenant,
                     p.property,
                     p.date,
@@ -1690,9 +2168,7 @@ function Payments() {
             </button>
             <button
               className="button button-primary"
-              onClick={() =>
-                alert("Payment form is ready to connect to your database.")
-              }
+              onClick={() => setShowForm(true)}
             >
               <Plus size={17} /> Record payment
             </button>
@@ -1720,7 +2196,7 @@ function Payments() {
               </thead>
               <tbody>
                 {filtered.map((p) => (
-                  <tr key={p.tenant}>
+                  <tr key={p.id}>
                     <td>
                       <strong>{p.tenant}</strong>
                     </td>
@@ -1747,55 +2223,169 @@ function Payments() {
             </table>
           </div>
         </div>
+        {filtered.length === 0 && (
+          <div className="tenant-empty-state">
+            <CreditCard size={22} />
+            <strong>No payment records for {paymentMonth}</strong>
+            <span>Record a payment to start the persistent ledger.</span>
+          </div>
+        )}
       </div>
+      {showForm && (
+        <div className="modal-backdrop" onClick={() => setShowForm(false)}>
+          <form
+            className="modal"
+            onSubmit={savePayment}
+            onClick={(event) => event.stopPropagation()}
+          >
+            <div className="modal-header">
+              <div><div className="eyebrow">Payment register</div><h2>Record rent payment</h2></div>
+              <button type="button" className="more-button" onClick={() => setShowForm(false)} aria-label="Close payment form"><X size={18} /></button>
+            </div>
+            <label>Tenant
+              <select required value={draft.tenant_id} onChange={(event) => setDraft({ ...draft, tenant_id: event.target.value })}>
+                <option value="">Choose a tenant</option>
+                {tenantRows.map((tenant) => <option key={tenant.id} value={tenant.id}>{tenant.name} · {tenant.property}</option>)}
+              </select>
+            </label>
+            <div className="form-two">
+              <label>Rent month<input type="month" required value={draft.rent_month.slice(0, 7)} onChange={(event) => setDraft({ ...draft, rent_month: `${event.target.value}-01` })} /></label>
+              <label>Payment date<input type="date" value={draft.payment_date} onChange={(event) => setDraft({ ...draft, payment_date: event.target.value })} /></label>
+            </div>
+            <div className="form-two">
+              <label>Amount (KSh)<input required type="number" min="0" step="0.01" value={draft.amount} onChange={(event) => setDraft({ ...draft, amount: event.target.value })} /></label>
+              <label>Payment method<select value={draft.method} onChange={(event) => setDraft({ ...draft, method: event.target.value })}><option>Bank transfer</option><option>M-Pesa</option><option>Pochi la Biashara</option><option>Cash</option><option>Cheque</option><option>Other</option></select></label>
+            </div>
+            <div className="form-two">
+              <label>Status<select value={draft.status} onChange={(event) => setDraft({ ...draft, status: event.target.value })}><option value="paid">Paid</option><option value="partial">Partial</option><option value="overdue">Overdue</option><option value="upcoming">Upcoming</option></select></label>
+              <label>Description<input value={draft.description} onChange={(event) => setDraft({ ...draft, description: event.target.value })} /></label>
+            </div>
+            {saveError && <div className="form-error" role="alert"><AlertCircle size={15} /> {saveError}</div>}
+            <div className="modal-actions">
+              <button type="button" className="button button-secondary" onClick={() => setShowForm(false)}>Cancel</button>
+              <button type="submit" className="button button-primary" disabled={saving}>{saving ? "Saving…" : "Save payment"}</button>
+            </div>
+          </form>
+        </div>
+      )}
     </>
   );
 }
 
 function Utilities() {
+  const {
+    utilities: utilityRecords,
+    tenants: tenantRows,
+    user,
+    reloadWorkspace,
+  } = useWorkspace();
   const [notice, setNotice] = useState("");
+  const [editing, setEditing] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState("");
+  const [draft, setDraft] = useState({
+    tenant_id: "",
+    billing_month: new Date().toISOString().slice(0, 7) + "-01",
+    water: "0",
+    electricity: "0",
+    waste: "0",
+    status: "ready",
+  });
+  const openUtilityForm = (row) => {
+    setSaveError("");
+    setDraft(row ? {
+      tenant_id: row.tenant_id,
+      billing_month: row.billing_month,
+      water: String(row.waterValue),
+      electricity: String(row.electricityValue),
+      waste: String(row.wasteValue),
+      status: row.status.toLowerCase(),
+    } : {
+      tenant_id: "",
+      billing_month: new Date().toISOString().slice(0, 7) + "-01",
+      water: "0",
+      electricity: "0",
+      waste: "0",
+      status: "ready",
+    });
+    setEditing(true);
+  };
+  const saveUtility = async (event) => {
+    event.preventDefault();
+    setSaving(true);
+    setSaveError("");
+    try {
+      const tenant = tenantRows.find((row) => row.id === draft.tenant_id);
+      if (!tenant) throw new Error("Choose a tenant for this utility bill.");
+      const { error } = await supabase.from("utilities").upsert({
+        manager_id: user.id,
+        tenant_id: tenant.id,
+        property_id: tenant.property_id,
+        billing_month: `${draft.billing_month.slice(0, 7)}-01`,
+        water: currencyToNumber(draft.water),
+        electricity: currencyToNumber(draft.electricity),
+        waste: currencyToNumber(draft.waste),
+        status: draft.status,
+      }, { onConflict: "tenant_id,billing_month" });
+      if (error) throw error;
+      await reloadWorkspace();
+      setEditing(false);
+    } catch (error) {
+      setSaveError(error.message || "Could not save utility charges.");
+    } finally {
+      setSaving(false);
+    }
+  };
   const notifyTenants = async () => {
-    setNotice("Preparing utility update notifications…");
-    const results = await Promise.all(
-      utilityRows.map((row) =>
-        sendTenantNotification({
-          type: "utilities_updated",
-          to: `${row.tenant.toLowerCase().replace(" ", ".")}@email.com`,
-          tenantName: row.tenant,
-          property: row.house,
-          message: `Your September water, electricity and waste charges are now available for ${row.house}.`,
-        }),
-      ),
-    );
-    const delivered = results.filter((result) => result.delivered).length;
-    setNotice(
-      delivered
+    setNotice("Sending utility update notifications…");
+    try {
+      const billingMonth = new Date().toISOString().slice(0, 7);
+      const recipients = utilityRecords.filter(
+        (row) => row.tenantEmail && row.billing_month?.slice(0, 7) === billingMonth,
+      );
+      if (recipients.length === 0) {
+        setNotice("No tenant email addresses are available for these records.");
+        return;
+      }
+      const results = await Promise.all(
+        recipients.map((row) =>
+          sendTenantNotification({
+            type: "utilities_updated",
+            to: row.tenantEmail,
+            tenantName: row.tenant,
+            property: row.house,
+            message: `Your ${new Date(`${billingMonth}-01T00:00:00`).toLocaleDateString("en-GB", { month: "long", year: "numeric" })} water, electricity and waste charges are now available for ${row.house}.`,
+          }),
+        ),
+      );
+      const delivered = results.filter((result) => result.delivered).length;
+      setNotice(delivered
         ? `${delivered} utility notifications sent through Resend.`
-        : "Demo notifications prepared. Configure Resend to send real email.",
-    );
+        : results[0]?.message || "Notifications are not configured.");
+    } catch (error) {
+      setNotice(`Could not send notifications: ${error.message}`);
+    }
   };
   return (
     <>
       <Header
         title="Utilities"
         subtitle="Track water, electricity and waste charges by household."
-        onAdd={() =>
-          alert("Utility reading form is ready to connect to your database.")
-        }
+        onAdd={() => openUtilityForm()}
       />
       <div className="content-body">
         <div className="utility-summary">
           <div>
-            <div className="eyebrow">September utility cycle</div>
-            <h2>Readings are due by 15 September</h2>
-            <p>3 of 4 occupied houses have current readings entered.</p>
+            <div className="eyebrow">Utility records</div>
+            <h2>{utilityRecords.length} utility bills recorded</h2>
+            <p>Record each household’s monthly water, electricity and waste charges.</p>
           </div>
           <div className="utility-progress">
-            <strong>75%</strong>
+            <strong>{tenantRows.length ? Math.round((utilityRecords.length / tenantRows.length) * 100) : 0}%</strong>
             <div className="progress">
-              <div style={{ width: "75%" }} />
+              <div style={{ width: `${tenantRows.length ? Math.min(100, (utilityRecords.length / tenantRows.length) * 100) : 0}%` }} />
             </div>
-            <span>3 / 4 complete</span>
+            <span>{utilityRecords.length} bills recorded</span>
           </div>
         </div>
         <section className="notification-panel">
@@ -1834,7 +2424,7 @@ function Utilities() {
                       "Waste",
                       "Status",
                     ],
-                    utilityRows.map((r) => [
+                    utilityRecords.map((r) => [
                       r.house,
                       r.tenant,
                       r.water,
@@ -1860,7 +2450,7 @@ function Utilities() {
                       "Waste",
                       "Status",
                     ],
-                    utilityRows.map((r) => [
+                    utilityRecords.map((r) => [
                       r.house,
                       r.tenant,
                       r.water,
@@ -1889,8 +2479,8 @@ function Utilities() {
                 </tr>
               </thead>
               <tbody>
-                {utilityRows.map((r) => (
-                  <tr key={r.house}>
+                {utilityRecords.map((r) => (
+                  <tr key={r.id}>
                     <td>
                       <strong>{r.house}</strong>
                     </td>
@@ -1904,7 +2494,7 @@ function Utilities() {
                     <td>
                       <button
                         className="more-button"
-                        onClick={() => alert(`Utility record for ${r.tenant}`)}
+                        onClick={() => openUtilityForm(r)}
                       >
                         <Pencil size={15} />
                       </button>
@@ -1915,66 +2505,125 @@ function Utilities() {
             </table>
           </div>
         </div>
+        {utilityRecords.length === 0 && (
+          <div className="tenant-empty-state">
+            <Zap size={22} />
+            <strong>No utility records yet</strong>
+            <span>Add a bill to persist charges for a tenant and month.</span>
+          </div>
+        )}
       </div>
+      {editing && (
+        <div className="modal-backdrop" onClick={() => setEditing(false)}>
+          <form className="modal" onSubmit={saveUtility} onClick={(event) => event.stopPropagation()}>
+            <div className="modal-header">
+              <div><div className="eyebrow">Utility register</div><h2>Record utility charges</h2></div>
+              <button type="button" className="more-button" onClick={() => setEditing(false)} aria-label="Close utility form"><X size={18} /></button>
+            </div>
+            <label>Tenant
+              <select required value={draft.tenant_id} onChange={(event) => setDraft({ ...draft, tenant_id: event.target.value })}>
+                <option value="">Choose a tenant</option>
+                {tenantRows.map((tenant) => <option key={tenant.id} value={tenant.id}>{tenant.name} · {tenant.property}</option>)}
+              </select>
+            </label>
+            <label>Billing month<input required type="month" value={draft.billing_month.slice(0, 7)} onChange={(event) => setDraft({ ...draft, billing_month: `${event.target.value}-01` })} /></label>
+            <div className="form-two">
+              <label>Water (KSh)<input required type="number" min="0" step="0.01" value={draft.water} onChange={(event) => setDraft({ ...draft, water: event.target.value })} /></label>
+              <label>Electricity (KSh)<input required type="number" min="0" step="0.01" value={draft.electricity} onChange={(event) => setDraft({ ...draft, electricity: event.target.value })} /></label>
+            </div>
+            <div className="form-two">
+              <label>Waste (KSh)<input required type="number" min="0" step="0.01" value={draft.waste} onChange={(event) => setDraft({ ...draft, waste: event.target.value })} /></label>
+              <label>Status<select value={draft.status} onChange={(event) => setDraft({ ...draft, status: event.target.value })}><option value="ready">Ready</option><option value="pending">Pending</option></select></label>
+            </div>
+            {saveError && <div className="form-error" role="alert"><AlertCircle size={15} /> {saveError}</div>}
+            <div className="modal-actions">
+              <button type="button" className="button button-secondary" onClick={() => setEditing(false)}>Cancel</button>
+              <button type="submit" className="button button-primary" disabled={saving}>{saving ? "Saving…" : "Save utility bill"}</button>
+            </div>
+          </form>
+        </div>
+      )}
     </>
   );
 }
 
 function SimpleModule({ type }) {
   const isExpenses = type === "expenses";
-  const [expenses, setExpenses] = useState([
-    {
-      id: 1,
-      title: "Plumbing repair",
-      detail: "14 Willow Crescent · 04 Sep 2026",
-      amount: "KSh 286.40",
-      icon: <Settings size={16} />,
-    },
-    {
-      id: 2,
-      title: "Common area lighting",
-      detail: "9 Cedar Lane · 28 Aug 2026",
-      amount: "KSh 148.20",
-      icon: <Lightbulb size={16} />,
-    },
-    {
-      id: 3,
-      title: "Waste service",
-      detail: "Portfolio-wide · 01 Sep 2026",
-      amount: "KSh 72.00",
-      icon: <Trash2 size={16} />,
-    },
-  ]);
+  const reportPeriod = new Date().toLocaleDateString("en-GB", {
+    month: "long",
+    year: "numeric",
+  });
+  const {
+    expenses: expenseRows,
+    properties: propertyRows,
+    payments: paymentRows,
+    tenants: tenantRecords,
+    user,
+    reloadWorkspace,
+  } = useWorkspace();
   const [editing, setEditing] = useState(null);
-  const [draft, setDraft] = useState({ title: "", detail: "", amount: "" });
+  const [draft, setDraft] = useState({
+    title: "",
+    property_id: "",
+    expense_date: new Date().toISOString().slice(0, 10),
+    category: "maintenance",
+    amount: "",
+    notes: "",
+  });
+  const [saveError, setSaveError] = useState("");
+  const [saving, setSaving] = useState(false);
   const beginEdit = (expense) => {
     setEditing(expense.id);
     setDraft({
       title: expense.title,
-      detail: expense.detail,
-      amount: expense.amount,
+      property_id: expense.property_id || "",
+      expense_date: expense.expense_date,
+      category: expense.category,
+      amount: String(expense.amountValue),
+      notes: expense.notes || "",
     });
   };
-  const saveExpense = (e) => {
+  const saveExpense = async (e) => {
     e.preventDefault();
-    setExpenses(
-      expenses.map((item) =>
-        item.id === editing ? { ...item, ...draft } : item,
-      ),
-    );
-    setEditing(null);
+    setSaving(true);
+    setSaveError("");
+    try {
+      const values = {
+        title: draft.title.trim(),
+        property_id: draft.property_id || null,
+        expense_date: draft.expense_date,
+        category: draft.category,
+        amount: currencyToNumber(draft.amount),
+        notes: draft.notes.trim() || null,
+      };
+      const result = editing === "new"
+        ? await supabase.from("expenses").insert({ ...values, manager_id: user.id })
+        : await supabase.from("expenses").update(values).eq("id", editing);
+      if (result.error) throw result.error;
+      await reloadWorkspace();
+      setEditing(null);
+    } catch (error) {
+      setSaveError(error.message || "Could not save this expense.");
+    } finally {
+      setSaving(false);
+    }
   };
   const addExpense = () => {
-    const item = {
-      id: Date.now(),
-      title: "New maintenance expense",
-      detail: "New property · Today",
-      amount: "KSh 0.00",
-      icon: <ReceiptText size={16} />,
-    };
-    setExpenses([item, ...expenses]);
-    beginEdit(item);
+    setSaveError("");
+    setDraft({
+      title: "",
+      property_id: "",
+      expense_date: new Date().toISOString().slice(0, 10),
+      category: "maintenance",
+      amount: "",
+      notes: "",
+    });
+    setEditing("new");
   };
+  const expenseTotal = expenseRows.reduce((sum, row) => sum + row.amountValue, 0);
+  const collectedTotal = paymentRows
+    .filter((row) => ["Paid", "Partial"].includes(row.status))
+    .reduce((sum, row) => sum + Number(row.amount || 0), 0);
   return (
     <>
       <Header
@@ -1990,11 +2639,11 @@ function SimpleModule({ type }) {
         <div className="report-hero">
           <div>
             <div className="eyebrow">
-              {isExpenses ? "Year to date" : "September 2026"}
+              {isExpenses ? "Year to date" : reportPeriod}
             </div>
             <h2>
               {isExpenses
-                ? "KSh 2,184.60 spent across your portfolio"
+                ? `${formatKes(expenseTotal)} spent across your portfolio`
                 : "Portfolio performance at a glance"}
             </h2>
             <p>
@@ -2029,9 +2678,9 @@ function SimpleModule({ type }) {
             </div>
             {isExpenses ? (
               <div className="expense-list">
-                {expenses.map((expense) => (
+                {expenseRows.map((expense) => (
                   <div key={expense.id}>
-                    <span className="expense-icon">{expense.icon}</span>
+                    <span className="expense-icon"><ReceiptText size={16} /></span>
                     <div>
                       <strong>{expense.title}</strong>
                       <span>{expense.detail}</span>
@@ -2049,23 +2698,18 @@ function SimpleModule({ type }) {
             ) : (
               <div className="metric-list">
                 <div>
-                  <span>Expected rent</span>
-                  <strong>KSh 5,900</strong>
-                  <Badge tone="neutral">September</Badge>
-                </div>
-                <div>
                   <span>Collected</span>
-                  <strong>KSh 3,260</strong>
-                  <Badge tone="success">55.3%</Badge>
+                  <strong>{formatKes(collectedTotal)}</strong>
+                  <Badge tone="success">{paymentRows.length} records</Badge>
                 </div>
                 <div>
                   <span>Operating expenses</span>
-                  <strong>KSh 642</strong>
-                  <Badge tone="warning">10.9%</Badge>
+                  <strong>{formatKes(expenseTotal)}</strong>
+                  <Badge tone="warning">{expenseRows.length} records</Badge>
                 </div>
                 <div>
                   <span>Net collected</span>
-                  <strong>KSh 2,618</strong>
+                  <strong>{formatKes(collectedTotal - expenseTotal)}</strong>
                   <Badge tone="success">After expenses</Badge>
                 </div>
               </div>
@@ -2082,39 +2726,38 @@ function SimpleModule({ type }) {
                 </p>
               </div>
             </div>
-            <div className="bar-chart">
-              <div>
-                <span>Maintenance</span>
-                <i style={{ height: "76%" }} />
-                <b>KSh 1,042</b>
+            {isExpenses ? (
+              <div className="expense-list">
+                {expenseRows.map((expense) => (
+                  <div key={expense.id}>
+                    <span className="expense-icon"><ReceiptText size={16} /></span>
+                    <div><strong>{expense.title}</strong><span>{expense.detail}</span></div>
+                    <b>{expense.amount}</b>
+                  </div>
+                ))}
+                {expenseRows.length === 0 && <p className="calendar-empty">No expenses recorded yet.</p>}
               </div>
-              <div>
-                <span>Utilities</span>
-                <i style={{ height: "48%" }} />
-                <b>KSh 658</b>
+            ) : (
+              <div className="metric-list">
+                <div><span>Payment records</span><strong>{paymentRows.length}</strong></div>
+                <div><span>Properties</span><strong>{propertyRows.length}</strong></div>
               </div>
-              <div>
-                <span>Services</span>
-                <i style={{ height: "31%" }} />
-                <b>KSh 382</b>
-              </div>
-              <div>
-                <span>Other</span>
-                <i style={{ height: "18%" }} />
-                <b>KSh 102</b>
-              </div>
-            </div>
+            )}
             {!isExpenses && (
               <div className="report-links">
-                <button onClick={exportRentReport}>
+                <button onClick={() => exportRentReport(paymentRows)}>
                   <FileText size={16} /> Rent collection report{" "}
                   <ArrowDownLeft size={14} />
                 </button>
-                <button onClick={exportTenantBalances}>
+                <button onClick={() => exportTenantBalances(tenantRecords)}>
                   <ClipboardList size={16} /> Tenant balance report{" "}
                   <ArrowDownLeft size={14} />
                 </button>
-                <button onClick={exportIncomeReport}>
+                <button onClick={() => exportIncomeReport({
+                  expected: tenantRecords.reduce((sum, tenant) => sum + Number(propertyRows.find((property) => property.id === tenant.property_id)?.monthly_rent || 0), 0),
+                  collected: collectedTotal,
+                  expenses: expenseRows.reduce((sum, expense) => sum + expense.amountValue, 0),
+                })}>
                   <BarChart3 size={16} /> Income & expense report{" "}
                   <ArrowDownLeft size={14} />
                 </button>
@@ -2143,10 +2786,7 @@ function SimpleModule({ type }) {
                 <X size={18} />
               </button>
             </div>
-            <p className="modal-copy">
-              Update the expense details. Changes are kept in this local
-              workspace.
-            </p>
+            <p className="modal-copy">Save property operating costs in your persistent workspace.</p>
             <label>
               Expense name
               <input
@@ -2155,22 +2795,21 @@ function SimpleModule({ type }) {
                 onChange={(e) => setDraft({ ...draft, title: e.target.value })}
               />
             </label>
-            <label>
-              Property and date
-              <input
-                required
-                value={draft.detail}
-                onChange={(e) => setDraft({ ...draft, detail: e.target.value })}
-              />
-            </label>
-            <label>
-              Amount
-              <input
-                required
-                value={draft.amount}
-                onChange={(e) => setDraft({ ...draft, amount: e.target.value })}
-              />
-            </label>
+            <div className="form-two">
+              <label>Property
+                <select value={draft.property_id} onChange={(e) => setDraft({ ...draft, property_id: e.target.value })}>
+                  <option value="">Portfolio-wide</option>
+                  {propertyRows.map((property) => <option key={property.id} value={property.id}>{property.address} · {property.house_name}</option>)}
+                </select>
+              </label>
+              <label>Date<input required type="date" value={draft.expense_date} onChange={(e) => setDraft({ ...draft, expense_date: e.target.value })} /></label>
+            </div>
+            <div className="form-two">
+              <label>Category<select value={draft.category} onChange={(e) => setDraft({ ...draft, category: e.target.value })}><option value="maintenance">Maintenance</option><option value="utilities">Utilities</option><option value="services">Services</option><option value="other">Other</option></select></label>
+              <label>Amount (KSh)<input required type="number" min="0" step="0.01" value={draft.amount} onChange={(e) => setDraft({ ...draft, amount: e.target.value })} /></label>
+            </div>
+            <label>Notes (optional)<textarea value={draft.notes} onChange={(e) => setDraft({ ...draft, notes: e.target.value })} /></label>
+            {saveError && <div className="form-error" role="alert"><AlertCircle size={15} /> {saveError}</div>}
             <div className="modal-actions">
               <button
                 type="button"
@@ -2179,8 +2818,8 @@ function SimpleModule({ type }) {
               >
                 Cancel
               </button>
-              <button type="submit" className="button button-primary">
-                <CheckCircle2 size={15} /> Save changes
+              <button type="submit" className="button button-primary" disabled={saving}>
+                <CheckCircle2 size={15} /> {saving ? "Saving…" : "Save expense"}
               </button>
             </div>
           </form>
@@ -2190,15 +2829,37 @@ function SimpleModule({ type }) {
   );
 }
 
-function Login({ onLogin }) {
+function Login({ onLogin, onSignUp, onResetPassword }) {
+  const [selectedRole, setSelectedRole] = useState("manager");
+  const [isSigningUp, setIsSigningUp] = useState(false);
   const [show, setShow] = useState(false);
-  const [role, setRole] = useState("manager");
-  const [remember, setRemember] = useState(true);
   const [error, setError] = useState("");
-  const submit = (e) => {
+  const [notice, setNotice] = useState("");
+  const [fullName, setFullName] = useState("");
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [submitting, setSubmitting] = useState(false);
+  const submit = async (e) => {
     e.preventDefault();
     setError("");
-    onLogin(role, remember);
+    setNotice("");
+    setSubmitting(true);
+    try {
+      if (isSigningUp) {
+        const emailConfirmationRequired = await onSignUp(fullName, email, password);
+        if (emailConfirmationRequired) {
+          setNotice("Your account is ready. Check your email to confirm your address before signing in.");
+          setIsSigningUp(false);
+          setPassword("");
+        }
+      } else {
+        await onLogin(email, password, selectedRole);
+      }
+    } catch (loginError) {
+      setError(loginError.message || (isSigningUp ? "Unable to create your account." : "Unable to sign in."));
+    } finally {
+      setSubmitting(false);
+    }
   };
   return (
     <div className="login-shell">
@@ -2211,34 +2872,58 @@ function Login({ onLogin }) {
       <div className="login-card">
         <div className="login-intro">
           <div className="eyebrow">Private property management</div>
-          <h1>Welcome back</h1>
-          <p>Sign in to manage your houses, tenants and payments.</p>
+          <h1>{isSigningUp ? "Create your manager account" : "Welcome back"}</h1>
+          <p>{isSigningUp ? "Set up a secure account for your property workspace." : "Choose your account type to access your rental records."}</p>
         </div>
-        <div className="role-toggle">
+        {!isSigningUp && <div className="role-toggle" aria-label="Choose account type">
           <button
-            className={role === "manager" ? "active" : ""}
-            onClick={() => setRole("manager")}
             type="button"
+            className={selectedRole === "manager" ? "active" : ""}
+            aria-pressed={selectedRole === "manager"}
+            onClick={() => {
+              setSelectedRole("manager");
+              setError("");
+              setNotice("");
+            }}
           >
-            <ShieldCheck size={15} /> Manager
+            <Building2 size={14} /> Manager
           </button>
           <button
-            className={role === "tenant" ? "active" : ""}
-            onClick={() => setRole("tenant")}
             type="button"
+            className={selectedRole === "tenant" ? "active" : ""}
+            aria-pressed={selectedRole === "tenant"}
+            onClick={() => {
+              setSelectedRole("tenant");
+              setError("");
+              setNotice("");
+            }}
           >
-            <User size={15} /> Tenant
+            <Home size={14} /> Tenant
           </button>
-        </div>
+        </div>}
         <form onSubmit={submit}>
+          {isSigningUp && (
+            <label>
+              Full name
+              <input
+                required
+                type="text"
+                autoComplete="name"
+                value={fullName}
+                onChange={(event) => setFullName(event.target.value)}
+                placeholder="Your name"
+              />
+            </label>
+          )}
           <label>
-            Email or username
+            Email address
             <input
               required
-              type="text"
-              placeholder={
-                role === "tenant" ? "tenant@email.com" : "alex.smith"
-              }
+              type="email"
+              autoComplete="username"
+              value={email}
+              onChange={(event) => setEmail(event.target.value)}
+              placeholder="you@example.com"
             />
           </label>
           <label>
@@ -2247,9 +2932,17 @@ function Login({ onLogin }) {
               <input
                 required
                 type={show ? "text" : "password"}
+                autoComplete={isSigningUp ? "new-password" : "current-password"}
+                minLength={isSigningUp ? 8 : undefined}
+                value={password}
+                onChange={(event) => setPassword(event.target.value)}
                 placeholder="Enter your password"
               />
-              <button type="button" onClick={() => setShow(!show)}>
+              <button
+                type="button"
+                onClick={() => setShow(!show)}
+                aria-label={show ? "Hide password" : "Show password"}
+              >
                 {show ? "Hide" : "Show"}
               </button>
             </div>
@@ -2260,35 +2953,57 @@ function Login({ onLogin }) {
               {error}
             </div>
           )}
-          <div className="form-options">
-            <label className="checkbox">
-              <input
-                type="checkbox"
-                checked={remember}
-                onChange={(e) => setRemember(e.target.checked)}
-              />{" "}
-              Remember me
-            </label>
+          {notice && <div className="form-notice" role="status">{notice}</div>}
+          {!isSigningUp && <div className="form-options">
             <button
               type="button"
               className="link-button"
-              onClick={() =>
-                setError(
-                  "Password reset instructions would be sent to your email.",
-                )
-              }
+              disabled={!email || submitting}
+              onClick={async () => {
+                setError("");
+                setNotice("");
+                try {
+                  await onResetPassword(email);
+                  setNotice("Password reset email sent. Check your inbox.");
+                } catch (resetError) {
+                  setError(resetError.message || "Unable to send reset email.");
+                }
+              }}
             >
               Forgot password?
             </button>
-          </div>
-          <button className="button button-primary button-wide" type="submit">
-            Sign in <ArrowUpRight size={16} />
+          </div>}
+          <button
+            className="button button-primary button-wide"
+            type="submit"
+            disabled={submitting}
+          >
+            {submitting
+              ? isSigningUp ? "Creating account…" : "Signing in…"
+              : isSigningUp ? "Create manager account" : "Sign in"} <ArrowUpRight size={16} />
           </button>
         </form>
         <div className="login-note">
-          <KeyRound size={14} /> Your information is private and only visible to
-          your account.
+          <KeyRound size={14} />
+          {isSigningUp
+            ? "Tenant accounts are created by their property manager."
+            : selectedRole === "manager"
+              ? "Sign in with your property manager account."
+              : "Tenant accounts are created by your property manager."}
         </div>
+        {selectedRole === "manager" && (
+          <button
+            type="button"
+            className="auth-mode-toggle"
+            onClick={() => {
+              setIsSigningUp((current) => !current);
+              setError("");
+              setNotice("");
+            }}
+          >
+            {isSigningUp ? "Already have an account? Sign in" : "New to Harborstone? Create an account"}
+          </button>
+        )}
       </div>
       <div className="login-footer">
         Harborstone Property Management · Internal system
@@ -2297,29 +3012,128 @@ function Login({ onLogin }) {
   );
 }
 
-function TenantPortal({ onSignOut }) {
-  const [tenantPaymentMethod, setTenantPaymentMethod] =
-    useState("Stripe Checkout");
-  const [showMaintenanceForm, setShowMaintenanceForm] = useState(false);
-  const [maintenanceRequests, setMaintenanceRequests] = useState([]);
-  const [maintenanceDraft, setMaintenanceDraft] = useState("");
-  const submitMaintenanceRequest = (event) => {
+function SetInitialPassword({ onComplete }) {
+  const [password, setPassword] = useState("");
+  const [confirmation, setConfirmation] = useState("");
+  const [error, setError] = useState("");
+  const [saving, setSaving] = useState(false);
+  const submit = async (event) => {
     event.preventDefault();
-    setMaintenanceRequests((requests) => [
-      {
-        id: Date.now(),
-        message: maintenanceDraft.trim(),
-        date: new Date().toLocaleDateString("en-GB", {
-          day: "2-digit",
-          month: "short",
-          year: "numeric",
-        }),
-      },
-      ...requests,
-    ]);
-    setMaintenanceDraft("");
-    setShowMaintenanceForm(false);
+    setError("");
+    if (password.length < 8) {
+      setError("Use at least 8 characters for your password.");
+      return;
+    }
+    if (password !== confirmation) {
+      setError("The passwords do not match.");
+      return;
+    }
+    setSaving(true);
+    try {
+      await onComplete(password);
+    } catch (passwordError) {
+      setError(passwordError.message || "Could not set your password.");
+    } finally {
+      setSaving(false);
+    }
   };
+  return (
+    <div className="login-shell">
+      <div className="login-brand">
+        <div className="brand-mark"><Building2 size={22} /></div>
+        <span>Harborstone</span>
+      </div>
+      <div className="login-card">
+        <div className="login-intro">
+          <div className="eyebrow">Secure your account</div>
+          <h1>Create your password</h1>
+          <p>Set a password before opening your tenant workspace.</p>
+        </div>
+        <form onSubmit={submit}>
+          <label>New password<input required minLength={8} type="password" autoComplete="new-password" value={password} onChange={(event) => setPassword(event.target.value)} /></label>
+          <label>Confirm password<input required minLength={8} type="password" autoComplete="new-password" value={confirmation} onChange={(event) => setConfirmation(event.target.value)} /></label>
+          {error && <div className="form-error" role="alert"><AlertCircle size={15} /> {error}</div>}
+          <button className="button button-primary button-wide" type="submit" disabled={saving}>{saving ? "Saving…" : "Set password"}</button>
+        </form>
+      </div>
+    </div>
+  );
+}
+
+function TenantPortal({ onSignOut }) {
+  const {
+    profile,
+    user,
+    properties: propertyRows,
+    tenants: tenantRows,
+    payments: paymentRows,
+    utilities: utilityRows,
+    maintenanceRequests,
+    reloadWorkspace,
+  } = useWorkspace();
+  const tenant = tenantRows.find((row) => row.auth_user_id === user.id) || tenantRows[0];
+  const property = propertyRows.find((row) => row.id === tenant?.property_id);
+  const now = new Date();
+  const currentMonth = now.toISOString().slice(0, 7);
+  const currentPayments = paymentRows.filter(
+    (row) => row.rent_month?.slice(0, 7) === currentMonth,
+  );
+  const currentUtilities = utilityRows.find(
+    (row) => row.billing_month?.slice(0, 7) === currentMonth,
+  );
+  const monthlyRent = Number(property?.monthly_rent || 0);
+  const water = currentUtilities?.waterValue || 0;
+  const electricity = currentUtilities?.electricityValue || 0;
+  const waste = currentUtilities?.wasteValue || 0;
+  const amountDue = monthlyRent + water + electricity + waste;
+  const paidThisMonth = currentPayments.reduce(
+    (sum, row) =>
+      sum +
+      (["Paid", "Partial"].includes(row.status) ? Number(row.amount || 0) : 0),
+    0,
+  );
+  const latestPayment = currentPayments[0];
+  const paymentStatus = latestPayment
+    ? latestPayment.status
+    : "No payment record";
+  const managerContact = import.meta.env.VITE_MANAGER_EMAIL;
+  const [showMaintenanceForm, setShowMaintenanceForm] = useState(false);
+  const [maintenanceDraft, setMaintenanceDraft] = useState("");
+  const [maintenanceError, setMaintenanceError] = useState("");
+  const [submittingRequest, setSubmittingRequest] = useState(false);
+  const submitMaintenanceRequest = async (event) => {
+    event.preventDefault();
+    if (!tenant || !property) return;
+    setSubmittingRequest(true);
+    setMaintenanceError("");
+    try {
+      const { error } = await supabase.from("maintenance_requests").insert({
+        manager_id: tenant.manager_id,
+        tenant_id: tenant.id,
+        property_id: property.id,
+        message: maintenanceDraft.trim(),
+      });
+      if (error) throw error;
+      await reloadWorkspace();
+      setMaintenanceDraft("");
+      setShowMaintenanceForm(false);
+    } catch (error) {
+      setMaintenanceError(error.message || "Could not submit your request.");
+    } finally {
+      setSubmittingRequest(false);
+    }
+  };
+  if (!tenant || !property)
+    return (
+      <div className="login-shell">
+        <div className="login-card">
+          <div className="eyebrow">Tenant account</div>
+          <h1>Rental account not linked</h1>
+          <p>Ask your property manager to link this login to a tenant and rental home.</p>
+          <button className="button button-secondary" onClick={onSignOut}><LogOut size={15} /> Sign out</button>
+        </div>
+      </div>
+    );
   return (
     <div className="tenant-portal">
       <div className="tenant-portal-top">
@@ -2330,74 +3144,46 @@ function TenantPortal({ onSignOut }) {
           <span>Harborstone</span>
         </div>
         <div className="tenant-portal-actions">
-          <a
-            className="button button-secondary"
-            href="mailto:alex.smith@email.com?subject=Property%20maintenance"
-          >
-            <Mail size={15} /> Contact manager
-          </a>
-          <button className="button button-secondary" onClick={onSignOut}>
-            <LogOut size={15} /> Sign out
-          </button>
+          {managerContact && <a className="button button-secondary" href={`mailto:${managerContact}?subject=${encodeURIComponent("Property maintenance")}`}><Mail size={15} /> Contact manager</a>}
+          <ProfileMenu onSignOut={onSignOut} />
         </div>
       </div>
       <div className="tenant-portal-inner">
         <div className="eyebrow">Tenant account</div>
-        <h1>Welcome back, Jordan</h1>
+        <h1>Welcome back, {profile.full_name || tenant.name}</h1>
         <p className="tenant-welcome">
-          Your rental information for 14 Willow Crescent · House 01.
+          Your rental information for {property.address} · {property.houseName}.
         </p>
         <div className="tenant-portal-grid">
           <div className="panel">
             <div className="panel-header">
               <div>
-                <h2>September balance</h2>
+                <h2>{now.toLocaleDateString("en-GB", { month: "long" })} balance</h2>
                 <p>Rent and household charges</p>
               </div>
-              <Badge tone="success">Up to date</Badge>
+              <Badge tone={statusTone(paymentStatus)}>{paymentStatus}</Badge>
             </div>
             <div className="tenant-balance">
-              <strong>KSh 1,364.40</strong>
-              <span>Paid on 02 Sep 2026</span>
+              <strong>{formatKes(Math.max(0, amountDue - paidThisMonth))}</strong>
+              <span>{latestPayment?.payment_date ? `Last payment ${formatDate(latestPayment.payment_date)}` : "No payment recorded for this month"}</span>
             </div>
-            <div className="tenant-pay-row">
-              <div className="tenant-payment-methods">
-                <select
-                  className="payment-method-select"
-                  value={tenantPaymentMethod}
-                  onChange={(e) => setTenantPaymentMethod(e.target.value)}
-                >
-                  <option>Stripe Checkout</option>
-                  <option>M-Pesa</option>
-                  <option>Pochi la Biashara</option>
-                  <option>Bank transfer</option>
-                  <option>Cash</option>
-                </select>
-                <PaymentMethodButton
-                  amountCents={136440}
-                  email="jordan.miller@email.com"
-                  tenantId="tenant-jordan"
-                  propertyId="HS-001"
-                  method={tenantPaymentMethod}
-                />
-              </div>
-            </div>
+            <p className="modal-copy">Contact the property manager to confirm payment instructions.</p>
             <div className="tenant-breakdown">
               <div>
                 <span>Monthly rent</span>
-                <b>KSh 1,240.00</b>
+                <b>{formatKes(monthlyRent)}</b>
               </div>
               <div>
                 <span>Water</span>
-                <b>KSh 38.00</b>
+                <b>{formatKes(water)}</b>
               </div>
               <div>
                 <span>Electricity</span>
-                <b>KSh 68.40</b>
+                <b>{formatKes(electricity)}</b>
               </div>
               <div>
                 <span>Waste service</span>
-                <b>KSh 18.00</b>
+                <b>{formatKes(waste)}</b>
               </div>
             </div>
           </div>
@@ -2413,22 +3199,30 @@ function TenantPortal({ onSignOut }) {
               <div>
                 <span>Address</span>
                 <strong>
-                  14 Willow Crescent
+                  {property.address}
                   <br />
-                  House 01
+                  {property.houseName}
                 </strong>
               </div>
               <div>
                 <span>Lease ends</span>
-                <strong>31 October 2026</strong>
+                <strong>{formatDate(property.lease_end)}</strong>
               </div>
               <div>
                 <span>Property manager</span>
-                <a href="mailto:alex.smith@email.com">Alex Smith</a>
+                {managerContact ? <a href={`mailto:${managerContact}`}>{managerContact}</a> : <strong>Contact information not configured</strong>}
               </div>
             </div>
           </div>
         </div>
+        <RecordsCalendar
+          records={paymentRows.map((payment) => ({
+            ...payment,
+            date: payment.calendarDate,
+            description: payment.description || "Rent payment",
+          }))}
+          audience="tenant"
+        />
         <div className="panel tenant-maintenance">
           <div className="panel-header">
             <div>
@@ -2460,7 +3254,7 @@ function TenantPortal({ onSignOut }) {
                     <strong>{request.message}</strong>
                     <span>Submitted {request.date}</span>
                   </div>
-                  <Badge tone="warning">Submitted</Badge>
+                    <Badge tone={request.status === "resolved" ? "success" : request.status === "in_progress" ? "warning" : "neutral"}>{request.status.replace("_", " ")}</Badge>
                 </div>
               ))}
             </div>
@@ -2478,22 +3272,13 @@ function TenantPortal({ onSignOut }) {
                 exportPdf(
                   "Tenant payment statement",
                   ["Date", "Description", "Method", "Amount", "Status"],
-                  [
-                    [
-                      "02 Sep 2026",
-                      "September rent & utilities",
-                      "Bank transfer",
-                      "KSh 1,364.40",
-                      "Paid",
-                    ],
-                    [
-                      "01 Aug 2026",
-                      "August rent & utilities",
-                      "Bank transfer",
-                      "KSh 1,348.20",
-                      "Paid",
-                    ],
-                  ],
+                  paymentRows.map((payment) => [
+                    payment.date,
+                    payment.description,
+                    payment.method,
+                    payment.amount,
+                    payment.status,
+                  ]),
                 )
               }
             >
@@ -2501,20 +3286,16 @@ function TenantPortal({ onSignOut }) {
             </button>
           </div>
           <div className="tenant-history">
-            <div>
-              <span className="history-date">02 Sep 2026</span>
-              <strong>September rent & utilities</strong>
-              <span>Bank transfer</span>
-              <b>KSh 1,364.40</b>
-              <Badge tone="success">Paid</Badge>
-            </div>
-            <div>
-              <span className="history-date">01 Aug 2026</span>
-              <strong>August rent & utilities</strong>
-              <span>Bank transfer</span>
-              <b>KSh 1,348.20</b>
-              <Badge tone="success">Paid</Badge>
-            </div>
+            {paymentRows.map((payment) => (
+              <div key={payment.id}>
+                <span className="history-date">{payment.date}</span>
+                <strong>{payment.description}</strong>
+                <span>{payment.method}</span>
+                <b>{payment.amount}</b>
+                <Badge tone={statusTone(payment.status)}>{payment.status}</Badge>
+              </div>
+            ))}
+            {paymentRows.length === 0 && <p className="calendar-empty">No payment history has been recorded yet.</p>}
           </div>
         </div>
       </div>
@@ -2542,10 +3323,7 @@ function TenantPortal({ onSignOut }) {
                 <X size={18} />
               </button>
             </div>
-            <p className="modal-copy">
-              Describe the issue. Your request will be added to this local
-              tenant portal.
-            </p>
+            <p className="modal-copy">Describe the issue and it will be sent securely to your property manager.</p>
             <label>
               What needs attention?
               <textarea
@@ -2558,6 +3336,7 @@ function TenantPortal({ onSignOut }) {
                 placeholder="Describe the issue and where it is happening."
               />
             </label>
+            {maintenanceError && <div className="form-error" role="alert"><AlertCircle size={15} /> {maintenanceError}</div>}
             <div className="modal-actions">
               <button
                 type="button"
@@ -2566,8 +3345,8 @@ function TenantPortal({ onSignOut }) {
               >
                 Cancel
               </button>
-              <button type="submit" className="button button-primary">
-                <ClipboardList size={15} /> Submit request
+              <button type="submit" className="button button-primary" disabled={submittingRequest}>
+                <ClipboardList size={15} /> {submittingRequest ? "Submitting…" : "Submit request"}
               </button>
             </div>
           </form>
@@ -2578,45 +3357,313 @@ function TenantPortal({ onSignOut }) {
 }
 
 function App() {
-  const [loggedIn, setLoggedIn] = useState(() =>
-    Boolean(localStorage.getItem("harborstone-auth")),
-  );
-  const [role, setRole] = useState(
-    () => localStorage.getItem("harborstone-auth") || "manager",
-  );
+  const [authLoading, setAuthLoading] = useState(true);
+  const [user, setUser] = useState(null);
+  const [profile, setProfile] = useState(null);
+  const [authError, setAuthError] = useState("");
+  const [passwordRecoveryRequired, setPasswordRecoveryRequired] = useState(false);
+  const [workspace, setWorkspace] = useState(null);
+  const [workspaceLoading, setWorkspaceLoading] = useState(false);
+  const [workspaceError, setWorkspaceError] = useState("");
   const [darkMode, setDarkMode] = useState(
     () => localStorage.getItem("harborstone-theme") === "dark",
   );
   const [page, setPage] = useState("dashboard");
   const [mobileOpen, setMobileOpen] = useState(false);
-  const [showModal, setShowModal] = useState(false);
-  if (!loggedIn)
+
+  useEffect(() => {
+    if (!supabaseConfigured) {
+      setAuthLoading(false);
+      return undefined;
+    }
+    let mounted = true;
+    const loadProfile = async (sessionUser) => {
+      if (!sessionUser) {
+        if (mounted) {
+          setUser(null);
+          setProfile(null);
+          setWorkspace(null);
+        }
+        return;
+      }
+      if (mounted) {
+        setUser(sessionUser);
+        setAuthError("");
+      }
+      const { data, error } = await supabase
+        .from("profiles")
+        .select("id, full_name, role")
+        .eq("id", sessionUser.id)
+        .maybeSingle();
+      if (error) throw error;
+      if (!data) {
+        throw new Error(
+          "Your account profile is missing. Ask your property manager to finish the Supabase setup.",
+        );
+      }
+      if (mounted) setProfile(data);
+    };
+    supabase.auth
+      .getSession()
+      .then(({ data, error }) => {
+        if (error) throw error;
+        return loadProfile(data.session?.user || null);
+      })
+      .catch((error) => {
+        if (mounted) setAuthError(error.message);
+      })
+      .finally(() => {
+        if (mounted) setAuthLoading(false);
+      });
+    const {
+      data: { subscription },
+    } = supabase.auth.onAuthStateChange((event, session) => {
+      if (event === "PASSWORD_RECOVERY") setPasswordRecoveryRequired(true);
+      if (event === "SIGNED_OUT") {
+        void loadProfile(null);
+        return;
+      }
+      if (session?.user) {
+        window.setTimeout(() => {
+          void loadProfile(session.user).catch((error) => {
+            if (mounted) setAuthError(error.message);
+          });
+        }, 0);
+      }
+    });
+    return () => {
+      mounted = false;
+      subscription.unsubscribe();
+    };
+  }, []);
+
+  const refreshWorkspace = async () => {
+    if (!user || !profile) return;
+    setWorkspaceLoading(true);
+    setWorkspaceError("");
+    try {
+      const nextWorkspace = await loadWorkspace(supabase, profile);
+      setWorkspace(nextWorkspace);
+    } catch (error) {
+      setWorkspaceError(`Could not load rental records: ${error.message}`);
+    } finally {
+      setWorkspaceLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!user || !profile) return;
+    void refreshWorkspace();
+  }, [user?.id, profile?.id, profile?.role]);
+
+  const signIn = async (email, password, expectedRole) => {
+    const { data, error } = await supabase.auth.signInWithPassword({
+      email: email.trim(),
+      password,
+    });
+    if (error) throw error;
+    const { data: nextProfile, error: profileError } = await supabase
+      .from("profiles")
+      .select("id, full_name, role")
+      .eq("id", data.user.id)
+      .maybeSingle();
+    if (profileError) throw profileError;
+    if (!nextProfile) {
+      await supabase.auth.signOut();
+      throw new Error(
+        "The account has no rental profile yet. Apply the Supabase migration and ask the manager to invite you again.",
+      );
+    }
+    if (nextProfile.role !== expectedRole) {
+      const { error: signOutError } = await supabase.auth.signOut();
+      if (signOutError) {
+        throw new Error(
+          `This account is registered as a ${nextProfile.role}. Sign out and choose the matching account type. Could not sign out automatically: ${signOutError.message}`,
+        );
+      }
+      throw new Error(
+        `This account is registered as a ${nextProfile.role}. Choose "${nextProfile.role === "manager" ? "Manager" : "Tenant"}" and try again.`,
+      );
+    }
+    setUser(data.user);
+    setProfile(nextProfile);
+    setAuthError("");
+  };
+
+  const signUpManager = async (fullName, email, password) => {
+    const { data, error } = await supabase.auth.signUp({
+      email: email.trim(),
+      password,
+      options: {
+        data: {
+          full_name: fullName.trim(),
+          account_type: "manager",
+        },
+        emailRedirectTo: window.location.origin,
+      },
+    });
+    if (error) throw error;
+    if (!data.session) return true;
+    if (!data.user) {
+      throw new Error("Supabase returned a session without an account. Try signing in or contact your administrator.");
+    }
+
+    const { data: newProfile, error: profileError } = await supabase
+      .from("profiles")
+      .select("id, full_name, role")
+      .eq("id", data.user.id)
+      .maybeSingle();
+    if (profileError) throw profileError;
+    if (!newProfile || newProfile.role !== "manager") {
+      const { error: signOutError } = await supabase.auth.signOut();
+      if (signOutError) {
+        throw new Error(`Your manager profile could not be loaded, and sign-out failed: ${signOutError.message}`);
+      }
+      throw new Error("Your account was created but its manager profile could not be loaded. Apply the manager sign-up Supabase migration and try again.");
+    }
+    setUser(data.user);
+    setProfile(newProfile);
+    setAuthError("");
+    return false;
+  };
+
+  const resetPassword = async (email) => {
+    const { error } = await supabase.auth.resetPasswordForEmail(email.trim(), {
+      redirectTo: window.location.origin,
+    });
+    if (error) throw error;
+  };
+
+  const completeTenantSetup = async (password) => {
+    const { data, error } = await supabase.auth.updateUser({
+      password,
+      data: { must_set_password: false },
+    });
+    if (error) throw error;
+    setUser(data.user);
+    setPasswordRecoveryRequired(false);
+  };
+
+  const signOut = async () => {
+    const { error } = await supabase.auth.signOut();
+    if (error) setAuthError(`Could not sign out: ${error.message}`);
+  };
+
+  if (!supabaseConfigured)
+    return (
+      <div className="login-shell">
+        <div className="login-brand">
+          <div className="brand-mark">
+            <Building2 size={22} />
+          </div>
+          <span>Harborstone</span>
+        </div>
+        <div className="login-card setup-card">
+          <div className="eyebrow">Database setup required</div>
+          <h1>Connect your rental workspace</h1>
+          <p>
+            Create a Supabase project, apply the SQL migration, then copy the
+            project URL and publishable key into your local <code>.env</code>.
+          </p>
+          <ol>
+            <li>
+              Apply <code>supabase/migrations/20261001000000_initial_schema.sql</code>{" "}
+              in the Supabase SQL editor.
+            </li>
+            <li>
+              Set <code>VITE_SUPABASE_URL</code> and{" "}
+              <code>VITE_SUPABASE_ANON_KEY</code>.
+            </li>
+            <li>
+              Set the server-only <code>SUPABASE_SERVICE_ROLE_KEY</code> in{" "}
+              <code>.env</code>, then restart the app.
+            </li>
+          </ol>
+        </div>
+        <div className="login-footer">
+          Rental data appears after your manager signs in and enters it.
+        </div>
+      </div>
+    );
+  if (authLoading)
+    return (
+      <div className="login-shell">
+        <div className="login-card">
+          <p>Connecting securely to Supabase…</p>
+        </div>
+      </div>
+    );
+  if (authError)
+    return (
+      <div className="login-shell">
+        <div className="login-card setup-card">
+          <div className="form-error">
+            <AlertCircle size={15} />
+            {authError}
+          </div>
+          <button className="button button-secondary" onClick={signOut}>
+            <LogOut size={15} /> Sign out
+          </button>
+        </div>
+      </div>
+    );
+  if (!user || !profile)
     return (
       <Login
-        onLogin={(r, remember) => {
-          setRole(r);
-          setLoggedIn(true);
-          if (remember) localStorage.setItem("harborstone-auth", r);
-        }}
+        onLogin={signIn}
+        onSignUp={signUpManager}
+        onResetPassword={resetPassword}
       />
     );
-  if (role === "tenant")
+  if (passwordRecoveryRequired || user.user_metadata?.must_set_password)
+    return <SetInitialPassword onComplete={completeTenantSetup} />;
+  if (workspaceLoading || !workspace)
     return (
-      <TenantPortal
-        onSignOut={() => {
-          setLoggedIn(false);
-          localStorage.removeItem("harborstone-auth");
-        }}
-      />
+      <div className="login-shell">
+        <div className="login-card">
+          {workspaceError ? (
+            <>
+              <div className="form-error">
+                <AlertCircle size={15} />
+                {workspaceError}
+              </div>
+              <button
+                className="button button-primary"
+                onClick={refreshWorkspace}
+              >
+                Retry loading records
+              </button>
+              <button className="button button-secondary" onClick={signOut}>
+                Sign out
+              </button>
+            </>
+          ) : (
+            <p>Loading your rental records…</p>
+          )}
+        </div>
+      </div>
+    );
+  const workspaceContext = {
+    ...workspace,
+    user,
+    profile,
+    signOut,
+    reloadWorkspace: refreshWorkspace,
+  };
+  if (profile.role === "tenant")
+    return (
+      <WorkspaceContext.Provider value={workspaceContext}>
+        <TenantPortal onSignOut={signOut} />
+      </WorkspaceContext.Provider>
     );
   const pageTitle = navItems.find((n) => n.id === page)?.label || "Dashboard";
   const render =
     page === "dashboard" ? (
-      <Dashboard setPage={setPage} onAdd={() => setShowModal(true)} />
+      <Dashboard setPage={setPage} onAdd={() => setPage("properties")} />
     ) : page === "analytics" ? (
       <Analytics />
     ) : page === "properties" ? (
-      <Properties onAdd={() => setShowModal(true)} />
+      <Properties />
     ) : page === "tenants" ? (
       <Tenants />
     ) : page === "payments" ? (
@@ -2629,6 +3676,7 @@ function App() {
       <SimpleModule type={page} />
     );
   return (
+    <WorkspaceContext.Provider value={workspaceContext}>
     <div className={`app-shell ${darkMode ? "dark-mode" : ""}`}>
       <aside className={`sidebar ${mobileOpen ? "open" : ""}`}>
         <div className="sidebar-brand">
@@ -2662,7 +3710,13 @@ function App() {
                 >
                   <I size={18} />
                   <span>{item.label}</span>
-                  {item.id === "payments" && <em>2</em>}
+                  {item.id === "payments" && (
+                    <em>
+                      {workspace.payments.filter((payment) =>
+                        ["Partial", "Overdue"].includes(payment.status),
+                      ).length}
+                    </em>
+                  )}
                 </button>
               );
             })}
@@ -2672,8 +3726,8 @@ function App() {
           <div className="sidebar-help">
             <Sparkles size={17} />
             <div>
-              <strong>September close</strong>
-              <small>2 items need attention</small>
+              <strong>Workspace status</strong>
+              <small>{workspace.maintenanceRequests.length} maintenance requests</small>
             </div>
             <ArrowUpRight size={14} />
           </div>
@@ -2689,10 +3743,7 @@ function App() {
           </button>
           <button
             className="nav-item"
-            onClick={() => {
-              setLoggedIn(false);
-              localStorage.removeItem("harborstone-auth");
-            }}
+            onClick={signOut}
           >
             <LogOut size={18} />
             <span>Sign out</span>
@@ -2715,15 +3766,16 @@ function App() {
           </button>
           <div className="sidebar-user">
             <span className="avatar avatar-sm">
-              {role === "tenant" ? "JM" : "AS"}
+              {(profile.full_name || user.email || "PM")
+                .split(/\s+/)
+                .map((part) => part[0])
+                .join("")
+                .slice(0, 2)
+                .toUpperCase()}
             </span>
             <div>
-              <strong>
-                {role === "tenant" ? "Jordan Miller" : "Alex Smith"}
-              </strong>
-              <small>
-                {role === "tenant" ? "Tenant account" : "Property manager"}
-              </small>
+              <strong>{profile.full_name || user.email}</strong>
+              <small>Property manager</small>
             </div>
             <MoreHorizontal size={16} />
           </div>
@@ -2737,57 +3789,8 @@ function App() {
         />
       )}
       <main className="main-content">{render}</main>
-      {showModal && (
-        <div className="modal-backdrop" onClick={() => setShowModal(false)}>
-          <div className="modal" onClick={(e) => e.stopPropagation()}>
-            <div className="modal-header">
-              <div>
-                <div className="eyebrow">Quick add</div>
-                <h2>Add a property</h2>
-              </div>
-              <button
-                className="more-button"
-                onClick={() => setShowModal(false)}
-              >
-                <X size={18} />
-              </button>
-            </div>
-            <p className="modal-copy">
-              Capture the basics now. You can add tenants, utilities and lease
-              details afterwards.
-            </p>
-            <label>
-              Property address
-              <input placeholder="e.g. 14 Willow Crescent" />
-            </label>
-            <div className="form-two">
-              <label>
-                House / unit
-                <input placeholder="House 03" />
-              </label>
-              <label>
-                Monthly rent
-                <input placeholder="KSh 1,200" />
-              </label>
-            </div>
-            <div className="modal-actions">
-              <button
-                className="button button-secondary"
-                onClick={() => setShowModal(false)}
-              >
-                Cancel
-              </button>
-              <button
-                className="button button-primary"
-                onClick={() => setShowModal(false)}
-              >
-                Save property
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
     </div>
+    </WorkspaceContext.Provider>
   );
 }
 
