@@ -1,4 +1,4 @@
-const formatKes = (amount) =>'KES ${Number(amount || 0).toLocaleString()}';
+import { initials, formatKes } from "./lib/utils.js";
 import React, {
   createContext,
   useContext,
