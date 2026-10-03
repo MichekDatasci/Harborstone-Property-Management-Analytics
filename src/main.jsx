@@ -1,4 +1,4 @@
-import { initials, formatKes } from "./lib/utils.js";
+import { generatePropertyCode, initials, formatKes } from "./lib/utils.js";
 import React, {
   createContext,
   useContext,
@@ -51,7 +51,11 @@ import {
   Download,
 } from "lucide-react";
 import { supabase, supabaseConfigured } from "./supabase";
-import { currencyToNumber, loadWorkspace } from "./workspace";
+import {
+  currencyToNumber,
+  loadWorkspace,
+  mapPropertyRow,
+} from "./workspace";
 import "./styles.css";
 
 const WorkspaceContext = createContext(null);
@@ -1308,7 +1312,13 @@ function PropertyTable({ compact = false, rows: customRows, onEdit }) {
 }
 
 function Properties() {
-  const { properties: propertyRows, user, reloadWorkspace } = useWorkspace();
+  const {
+    properties: propertyRows,
+    user,
+    reloadWorkspace,
+    registerProperty,
+    workspaceError,
+  } = useWorkspace();
   const [query, setQuery] = useState("");
   const [editing, setEditing] = useState(null);
   const [saveError, setSaveError] = useState("");
@@ -1351,6 +1361,7 @@ function Properties() {
     setSaving(true);
     setSaveError("");
     try {
+      let newlyCreatedProperty = null;
       const values = {
         address: draft.address.trim(),
         house_name: draft.houseName.trim(),
@@ -1358,22 +1369,38 @@ function Properties() {
         monthly_rent: currencyToNumber(draft.rent),
         lease_end: draft.leaseEnd || null,
       };
-      const result =
-        editing === "new"
-          ? await supabase.from("properties").insert({
-              ...values,
-              manager_id: user.id,
-              code: `HS-${crypto.randomUUID().slice(0, 8).toUpperCase()}`,
-            })
-          : await supabase
-              .from("properties")
-              .update(values)
-              .eq("id", editing);
-      if (result.error) throw result.error;
+      if (editing === "new") {
+        const { data, error } = await supabase
+          .from("properties")
+          .insert({
+            ...values,
+            manager_id: user.id,
+            code: generatePropertyCode(),
+          })
+          .select()
+          .single();
+        if (error) throw error;
+        newlyCreatedProperty = data;
+        registerProperty(newlyCreatedProperty);
+        setEditing(null);
+      } else {
+        const { error } = await supabase
+          .from("properties")
+          .update(values)
+          .eq("id", editing);
+        if (error) throw error;
+      }
       await reloadWorkspace();
+      if (newlyCreatedProperty) {
+        registerProperty(newlyCreatedProperty);
+      }
       setEditing(null);
     } catch (error) {
-      setSaveError(error.message || "Could not save this property.");
+      setSaveError(
+        error.code === "42501" || /row-level security/i.test(error.message || "")
+          ? "Supabase rejected this property under its database policy. Confirm the manager role and property policy in the same Supabase project configured for this app, then sign out and back in."
+          : error.message || "Could not save this property.",
+      );
     } finally {
       setSaving(false);
     }
@@ -1404,6 +1431,18 @@ function Properties() {
             </button>
           </div>
         </div>
+        {workspaceError && (
+          <div className="form-error" role="alert">
+            <AlertCircle size={15} />
+            <span>{workspaceError}</span>
+            <button
+              className="button button-secondary"
+              onClick={() => void reloadWorkspace()}
+            >
+              Retry register refresh
+            </button>
+          </div>
+        )}
         <section className="stats-strip">
           <Stat
             label="All houses"
@@ -3452,6 +3491,17 @@ function App() {
     }
   };
 
+  const registerProperty = (property) => {
+    setWorkspace((currentWorkspace) => {
+      if (!currentWorkspace) return currentWorkspace;
+      const properties = [
+        ...currentWorkspace.properties.filter((row) => row.id !== property.id),
+        mapPropertyRow(property),
+      ].sort((left, right) => left.address.localeCompare(right.address));
+      return { ...currentWorkspace, properties };
+    });
+  };
+
   useEffect(() => {
     if (!user || !profile) return;
     void refreshWorkspace();
@@ -3652,6 +3702,8 @@ function App() {
     profile,
     signOut,
     reloadWorkspace: refreshWorkspace,
+    registerProperty,
+    workspaceError,
   };
   if (profile.role === "tenant")
     return (

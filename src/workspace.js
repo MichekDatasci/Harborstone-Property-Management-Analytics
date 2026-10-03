@@ -1,5 +1,7 @@
 function formatKes(amount) {
-  return `KSh ${Number(amount || 0).toLocaleString("en-KE", {
+  const numericAmount = Number(amount ?? 0);
+
+  return `KSh ${numericAmount.toLocaleString("en-KE", {
     minimumFractionDigits: 0,
     maximumFractionDigits: 2,
   })}`;
@@ -7,7 +9,11 @@ function formatKes(amount) {
 
 function formatDate(date) {
   if (!date) return "—";
-  return new Date(`${date}T00:00:00`).toLocaleDateString("en-GB", {
+
+  const parsedDate = new Date(`${date}T00:00:00`);
+  if (Number.isNaN(parsedDate.getTime())) return "—";
+
+  return parsedDate.toLocaleDateString("en-GB", {
     day: "2-digit",
     month: "short",
     year: "numeric",
@@ -15,22 +21,60 @@ function formatDate(date) {
 }
 
 function monthKey(date) {
-  return date ? date.slice(0, 7) : "";
+  return typeof date === "string" ? date.slice(0, 7) : "";
 }
 
 function initials(name = "") {
   return name
     .trim()
     .split(/\s+/)
+    .filter(Boolean)
     .map((part) => part[0])
     .join("")
     .slice(0, 2)
     .toUpperCase();
 }
 
+function capitalizeStatus(value) {
+  if (!value) return "";
+  return value.charAt(0).toUpperCase() + value.slice(1);
+}
+
 function throwIfError(result) {
   if (result.error) throw result.error;
   return result.data || [];
+}
+
+function propertyLabel(property) {
+  if (!property) return "Property";
+  return `${property.address} · ${property.house_name}`;
+}
+
+function getTenantStatus(tenant, paymentRows, currentMonth) {
+  const currentPayment = paymentRows.find(
+    (payment) =>
+      payment.tenant_id === tenant.id && monthKey(payment.rent_month) === currentMonth,
+  );
+
+  if (!currentPayment) return "No payment record";
+  if (currentPayment.status === "paid") return "Up to date";
+  if (currentPayment.status === "partial") return "Partial payment";
+
+  return capitalizeStatus(currentPayment.status);
+}
+
+export function mapPropertyRow(property, tenantRows = []) {
+  const tenants = tenantRows.filter((tenant) => tenant.property_id === property.id);
+
+  return {
+    ...property,
+    houseName: property.house_name,
+    unit: property.house_name,
+    rent: formatKes(property.monthly_rent),
+    lease: formatDate(property.lease_end),
+    tenant: tenants[0]?.full_name || "No tenant assigned",
+    status: tenants.length ? "Occupied" : "Vacant",
+  };
 }
 
 export async function loadWorkspace(supabase, profile) {
@@ -65,16 +109,12 @@ export async function loadWorkspace(supabase, profile) {
     maintenanceRows,
   ] = results.map(throwIfError);
 
-  const mappedProperties = propertyRows.map((property) => ({
-    ...property,
-    houseName: property.house_name,
-    unit: property.house_name,
-    rent: formatKes(property.monthly_rent),
-    lease: formatDate(property.lease_end),
-    tenant: tenantRows.find((tenant) => tenant.property_id === property.id)?.full_name || "No tenant assigned",
-    status: tenantRows.some((tenant) => tenant.property_id === property.id) ? "Occupied" : "Vacant",
-  }));
   const currentMonth = new Date().toISOString().slice(0, 7);
+
+  const mappedProperties = propertyRows.map((property) =>
+    mapPropertyRow(property, tenantRows),
+  );
+
   const mappedTenants = tenantRows.map((tenant) => ({
     ...tenant,
     id: tenant.id,
@@ -84,22 +124,11 @@ export async function loadWorkspace(supabase, profile) {
     phone: tenant.phone,
     property_id: tenant.property_id,
     monthlyRent: Number(tenant.property?.monthly_rent || 0),
-    property: tenant.property
-      ? `${tenant.property.address} · ${tenant.property.house_name}`
-      : "Property unavailable",
+    property: tenant.property ? propertyLabel(tenant.property) : "Property unavailable",
     since: formatDate(tenant.lease_start),
-    status: (() => {
-      const currentPayment = paymentRows.find(
-        (payment) =>
-          payment.tenant_id === tenant.id &&
-          monthKey(payment.rent_month) === currentMonth,
-      );
-      if (!currentPayment) return "No payment record";
-      if (currentPayment.status === "paid") return "Up to date";
-      if (currentPayment.status === "partial") return "Partial payment";
-      return currentPayment.status[0].toUpperCase() + currentPayment.status.slice(1);
-    })(),
+    status: getTenantStatus(tenant, paymentRows, currentMonth),
   }));
+
   const mappedPayments = paymentRows.map((payment) => ({
     ...payment,
     calendarDate: payment.payment_date || payment.rent_month,
@@ -109,25 +138,25 @@ export async function loadWorkspace(supabase, profile) {
     amount: formatKes(payment.amount),
     amountCents: Math.round(Number(payment.amount) * 100),
     monthKey: monthKey(payment.rent_month),
-    status: payment.status[0].toUpperCase() + payment.status.slice(1),
+    status: capitalizeStatus(payment.status),
     method: payment.method,
   }));
+
   const mappedUtilities = utilityRows.map((utility) => ({
     ...utility,
     waterValue: Number(utility.water),
     electricityValue: Number(utility.electricity),
     wasteValue: Number(utility.waste),
-    house: utility.property
-      ? `${utility.property.address} · ${utility.property.house_name}`
-      : "Property",
+    house: utility.property ? propertyLabel(utility.property) : "Property",
     tenant: utility.tenant?.full_name || "Tenant",
     tenantEmail: utility.tenant?.email || "",
     water: formatKes(utility.water),
     electricity: formatKes(utility.electricity),
     waste: formatKes(utility.waste),
     monthKey: monthKey(utility.billing_month),
-    status: utility.status[0].toUpperCase() + utility.status.slice(1),
+    status: capitalizeStatus(utility.status),
   }));
+
   const mappedExpenses = expenseRows.map((expense) => ({
     ...expense,
     id: expense.id,
@@ -136,13 +165,12 @@ export async function loadWorkspace(supabase, profile) {
     detail: `${formatDate(expense.expense_date)} · ${expense.category}`,
     amount: formatKes(expense.amount),
   }));
+
   const mappedMaintenance = maintenanceRows.map((request) => ({
     ...request,
-    date: formatDate(request.created_at.slice(0, 10)),
+    date: formatDate(request.created_at?.slice(0, 10)),
     tenantName: request.tenant?.full_name || "Tenant",
-    propertyName: request.property
-      ? `${request.property.address} · ${request.property.house_name}`
-      : "Property",
+    propertyName: request.property ? propertyLabel(request.property) : "Property",
   }));
 
   return {
@@ -158,8 +186,10 @@ export async function loadWorkspace(supabase, profile) {
 
 export function currencyToNumber(value) {
   const amount = Number(String(value).replace(/[^\d.-]/g, ""));
+
   if (!Number.isFinite(amount) || amount < 0) {
     throw new Error("Enter a valid, non-negative amount.");
   }
+
   return amount;
 }
