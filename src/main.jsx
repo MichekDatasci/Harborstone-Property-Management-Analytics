@@ -55,7 +55,7 @@ import {
   currencyToNumber,
   loadWorkspace,
   mapPropertyRow,
-} from "./workspace";
+} from "./workspace.jsx";
 import "./styles.css";
 
 const WorkspaceContext = createContext(null);
@@ -461,6 +461,17 @@ function RecordsCalendar({ records, audience }) {
     );
     setSelectedDay(null);
   };
+  const continueWithGoogle = async () => {
+    setError("");
+    setNotice("");
+    setGoogleSubmitting(true);
+    try {
+      await onGoogleLogin(selectedRole);
+    } catch (loginError) {
+      setError(loginError.message || "Could not start Google sign-in.");
+      setGoogleSubmitting(false);
+    }
+  };
   const isTenant = audience === "tenant";
   const formatAmount = (amountCents) =>
     `KSh ${(amountCents / 100).toLocaleString("en-KE", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
@@ -766,7 +777,7 @@ function Stat({ label, value, detail, icon, tone = "blue" }) {
 }
 
 function ProfileMenu({ onSignOut }) {
-  const { profile, user } = useWorkspace();
+  const { profile, user, navigateToPage } = useWorkspace();
   const [open, setOpen] = useState(false);
   const displayName = profile.full_name || user.email || "Property manager";
   return (
@@ -797,6 +808,16 @@ function ProfileMenu({ onSignOut }) {
             role="menuitem"
             onClick={() => {
               setOpen(false);
+              navigateToPage("settings");
+            }}
+          >
+            <Settings size={15} /> Settings
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              setOpen(false);
               onSignOut();
             }}
           >
@@ -809,12 +830,13 @@ function ProfileMenu({ onSignOut }) {
 }
 
 function Header({ title, subtitle, onMenu, onAdd }) {
-  const { signOut } = useWorkspace();
+  const { signOut, openMobileNavigation } = useWorkspace();
   return (
     <header className="topbar">
       <button
+        type="button"
         className="mobile-menu"
-        onClick={onMenu}
+        onClick={onMenu || openMobileNavigation}
         aria-label="Open navigation"
       >
         <Menu size={21} />
@@ -836,7 +858,12 @@ function Header({ title, subtitle, onMenu, onAdd }) {
 }
 
 function Analytics() {
-  const { tenants: tenantRows, payments: paymentRows, expenses: expenseRows } = useWorkspace();
+  const {
+    tenants: tenantRows,
+    payments: paymentRows,
+    expenses: expenseRows,
+    navigateToPage,
+  } = useWorkspace();
   const [month, setMonth] = useState(() =>
     new Date().toLocaleDateString("en-GB", { month: "long", year: "numeric" }),
   );
@@ -990,7 +1017,7 @@ function Analytics() {
           </div>
           <button
             className="text-button"
-            onClick={() => alert("Opening payment follow-up list.")}
+            onClick={() => navigateToPage("payments")}
           >
             Open follow-up list <ArrowUpRight size={15} />
           </button>
@@ -1008,6 +1035,8 @@ function Dashboard({ setPage, onAdd }) {
     payments: paymentRows,
     maintenanceRequests,
   } = useWorkspace();
+  const [maintenanceOpen, setMaintenanceOpen] = useState(false);
+  const [reminderStatus, setReminderStatus] = useState("");
   const [period, setPeriod] = useState(() =>
     new Date().toLocaleDateString("en-GB", { month: "long", year: "numeric" }),
   );
@@ -1035,6 +1064,31 @@ function Dashboard({ setPage, onAdd }) {
   const attentionPayments = periodPayments.filter((payment) =>
     ["Partial", "Overdue"].includes(payment.status),
   );
+  const sendReminder = async (payment) => {
+    const tenant = tenantRows.find((row) => row.id === payment.tenant_id);
+    if (!tenant?.contact) {
+      setReminderStatus(`No email address is available for ${payment.tenant}.`);
+      return;
+    }
+    setReminderStatus(`Sending reminder to ${tenant.name}…`);
+    try {
+      const result = await sendTenantNotification({
+        type: "rent_due",
+        to: tenant.contact,
+        tenantName: tenant.name,
+        property: tenant.property,
+        amount: payment.amount,
+        message: `This is a reminder about your ${period} rent payment, currently marked ${payment.status.toLowerCase()}.`,
+      });
+      setReminderStatus(
+        result.delivered
+          ? `Reminder sent to ${tenant.contact}.`
+          : result.message || "Email notifications are not configured.",
+      );
+    } catch (error) {
+      setReminderStatus(`Could not send reminder: ${error.message}`);
+    }
+  };
   const propertyCount = propertyRows.length;
   const vacantCount = propertyCount - occupiedProperties.length;
   return (
@@ -1128,7 +1182,11 @@ function Dashboard({ setPage, onAdd }) {
                 <h2>Occupancy</h2>
                 <p>Current property status</p>
               </div>
-              <button className="more-button">
+              <button
+                className="more-button"
+                aria-label="View properties"
+                onClick={() => setPage("properties")}
+              >
                 <MoreHorizontal size={18} />
               </button>
             </div>
@@ -1185,9 +1243,19 @@ function Dashboard({ setPage, onAdd }) {
                   <span>{payment.status} payment · {payment.property}</span>
                 </div>
                 <b>{payment.amount}</b>
-                <button className="row-action">Remind</button>
+                  <button
+                    className="row-action"
+                    onClick={() => void sendReminder(payment)}
+                  >
+                    Remind
+                  </button>
                 </div>
-              ))}
+                ))}
+                {reminderStatus && (
+                  <p className="action-status" role="status">
+                    {reminderStatus}
+                  </p>
+                )}
               {attentionPayments.length === 0 && (
                 <div className="tenant-maintenance-empty">
                   <CheckCircle2 size={17} />
@@ -1202,7 +1270,11 @@ function Dashboard({ setPage, onAdd }) {
                 <h2>Upcoming dates</h2>
                 <p>Important property events</p>
               </div>
-              <button className="more-button">
+              <button
+                className="more-button"
+                aria-label="View maintenance requests"
+                onClick={() => setMaintenanceOpen(true)}
+              >
                 <MoreHorizontal size={18} />
               </button>
             </div>
@@ -1245,6 +1317,56 @@ function Dashboard({ setPage, onAdd }) {
           date: payment.calendarDate,
           description: payment.description || "Rent payment",
         }))} audience="manager" />
+        {maintenanceOpen && (
+          <div
+            className="modal-backdrop"
+            onClick={() => setMaintenanceOpen(false)}
+          >
+            <section
+              className="modal"
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="maintenance-list-title"
+              onClick={(event) => event.stopPropagation()}
+            >
+              <div className="modal-header">
+                <div>
+                  <div className="eyebrow">Property activity</div>
+                  <h2 id="maintenance-list-title">Maintenance requests</h2>
+                </div>
+                <button
+                  type="button"
+                  className="more-button"
+                  onClick={() => setMaintenanceOpen(false)}
+                  aria-label="Close maintenance requests"
+                >
+                  <X size={18} />
+                </button>
+              </div>
+              {maintenanceRequests.length ? (
+                <div className="expense-list">
+                  {maintenanceRequests.map((request) => (
+                    <div key={request.id}>
+                      <span className="expense-icon">
+                        <ClipboardList size={16} />
+                      </span>
+                      <div>
+                        <strong>{request.message}</strong>
+                        <span>
+                          {request.tenantName} · {request.propertyName} ·{" "}
+                          {request.status}
+                        </span>
+                      </div>
+                      <span>{formatDate(request.created_at?.slice(0, 10))}</span>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <p className="calendar-empty">No maintenance requests yet.</p>
+              )}
+            </section>
+          </div>
+        )}
       </div>
     </>
   );
@@ -1252,62 +1374,100 @@ function Dashboard({ setPage, onAdd }) {
 
 function PropertyTable({ compact = false, rows: customRows, onEdit }) {
   const rows = customRows || [];
+  const [selectedProperty, setSelectedProperty] = useState(null);
   return (
-    <div className="table-scroll">
-      <table>
-        <thead>
-          <tr>
-            <th>Property</th>
-            <th>Client / tenant</th>
-            <th>Purpose</th>
-            <th>Monthly rent</th>
-            <th>Status</th>
-            <th>Lease ends</th>
-            <th></th>
-          </tr>
-        </thead>
-        <tbody>
-          {rows.map((row) => (
-            <tr key={row.id || row.code}>
-              <td>
-                <div className="table-primary">
-                  <span className="property-mark">
-                    <Home size={15} />
-                  </span>
-                  <span>
-                    <strong>{row.address}</strong>
-                    <small>
-                      {row.houseName || row.unit} · {row.code}
-                    </small>
-                  </span>
-                </div>
-              </td>
-              <td>{row.tenant}</td>
-              <td>{row.purpose || "Residential rental"}</td>
-              <td>
-                <strong>{row.rent}</strong>
-              </td>
-              <td>
-                <Badge tone={statusTone(row.status)}>{row.status}</Badge>
-              </td>
-              <td>{row.lease}</td>
-              <td>
-                <button
-                  className="more-button"
-                  onClick={() =>
-                    onEdit
-                      ? onEdit(row)
-                      : alert(`Property record for ${row.address}`)
-                  }
-                >
-                  <MoreHorizontal size={17} />
-                </button>
-              </td>
+    <>
+      <div className="table-scroll">
+        <table>
+          <thead>
+            <tr>
+              <th>Property</th>
+              <th>Client / tenant</th>
+              <th>Purpose</th>
+              <th>Monthly rent</th>
+              <th>Status</th>
+              <th>Lease ends</th>
+              <th></th>
             </tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
+          </thead>
+          <tbody>
+            {rows.map((row) => (
+              <tr key={row.id || row.code}>
+                <td>
+                  <div className="table-primary">
+                    <span className="property-mark">
+                      <Home size={15} />
+                    </span>
+                    <span>
+                      <strong>{row.address}</strong>
+                      <small>
+                        {row.houseName || row.unit} · {row.code}
+                      </small>
+                    </span>
+                  </div>
+                </td>
+                <td>{row.tenant}</td>
+                <td>{row.purpose || "Residential rental"}</td>
+                <td>
+                  <strong>{row.rent}</strong>
+                </td>
+                <td>
+                  <Badge tone={statusTone(row.status)}>{row.status}</Badge>
+                </td>
+                <td>{row.lease}</td>
+                <td>
+                  <button
+                    type="button"
+                    className="more-button"
+                    aria-label={`${onEdit ? "Edit" : "View"} ${row.address}`}
+                    onClick={() => onEdit ? onEdit(row) : setSelectedProperty(row)}
+                  >
+                    {onEdit ? <Pencil size={15} /> : <MoreHorizontal size={17} />}
+                  </button>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      {selectedProperty && (
+        <div
+          className="modal-backdrop"
+          onClick={() => setSelectedProperty(null)}
+        >
+          <section
+            className="modal"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="property-details-title"
+            onClick={(event) => event.stopPropagation()}
+          >
+            <div className="modal-header">
+              <div>
+                <div className="eyebrow">Property record</div>
+                <h2 id="property-details-title">{selectedProperty.address}</h2>
+              </div>
+              <button
+                type="button"
+                className="more-button"
+                onClick={() => setSelectedProperty(null)}
+                aria-label="Close property details"
+              >
+                <X size={18} />
+              </button>
+            </div>
+            <div className="metric-list">
+              <div><span>House</span><strong>{selectedProperty.houseName || selectedProperty.unit}</strong></div>
+              <div><span>Tenant</span><strong>{selectedProperty.tenant}</strong></div>
+              <div><span>Purpose</span><strong>{selectedProperty.purpose || "Residential rental"}</strong></div>
+              <div><span>Monthly rent</span><strong>{selectedProperty.rent}</strong></div>
+              <div><span>Status</span><Badge tone={statusTone(selectedProperty.status)}>{selectedProperty.status}</Badge></div>
+              <div><span>Lease ends</span><strong>{selectedProperty.lease}</strong></div>
+            </div>
+          </section>
+        </div>
+      )}
+    </>
   );
 }
 
@@ -1320,6 +1480,7 @@ function Properties() {
     workspaceError,
   } = useWorkspace();
   const [query, setQuery] = useState("");
+  const [statusFilter, setStatusFilter] = useState("All status");
   const [editing, setEditing] = useState(null);
   const [saveError, setSaveError] = useState("");
   const [saving, setSaving] = useState(false);
@@ -1330,11 +1491,15 @@ function Properties() {
     rent: "KSh 0",
     leaseEnd: "",
   });
-  const filtered = propertyRows.filter((p) =>
-    `${p.address} ${p.houseName} ${p.tenant} ${p.purpose}`
+  const filtered = propertyRows.filter((property) => {
+    const matchesQuery = `${property.address} ${property.houseName} ${property.tenant} ${property.purpose}`
       .toLowerCase()
-      .includes(query.toLowerCase()),
-  );
+      .includes(query.toLowerCase());
+    return (
+      matchesQuery &&
+      (statusFilter === "All status" || property.status === statusFilter)
+    );
+  });
   const openEditor = (row) => {
     setEditing(row.id);
     setDraft({
@@ -1423,9 +1588,16 @@ function Properties() {
             />
           </div>
           <div className="toolbar-actions">
-            <button className="filter-button">
-              All status <ChevronDown size={15} />
-            </button>
+            <select
+              className="filter-button"
+              aria-label="Filter properties by status"
+              value={statusFilter}
+              onChange={(event) => setStatusFilter(event.target.value)}
+            >
+              <option>All status</option>
+              <option>Occupied</option>
+              <option>Vacant</option>
+            </select>
             <button className="button button-primary" onClick={addProperty}>
               <Plus size={17} /> Add house
             </button>
@@ -1695,7 +1867,7 @@ function Tenants() {
             property_id: draft.property_id,
             lease_start: draft.since || null,
           })
-          .select("id, full_name, email")
+          .select("id, full_name, email, auth_user_id")
           .single();
         if (error) throw error;
         await reloadWorkspace();
@@ -1707,7 +1879,11 @@ function Tenants() {
           property_id: "",
           since: "",
         });
-        await inviteTenant({ id: data.id });
+        if (data.auth_user_id) {
+          setNotice("The existing tenant account was linked to this rental record.");
+        } else {
+          await inviteTenant({ id: data.id });
+        }
       } catch (error) {
         setSaveError(error.message || "Could not save the tenant record.");
       } finally {
@@ -2050,6 +2226,7 @@ function Payments() {
     new Date().toLocaleDateString("en-GB", { month: "long", year: "numeric" }),
   );
   const [showForm, setShowForm] = useState(false);
+  const [selectedPayment, setSelectedPayment] = useState(null);
   const [saveError, setSaveError] = useState("");
   const [saving, setSaving] = useState(false);
   const [draft, setDraft] = useState({
@@ -2250,8 +2427,10 @@ function Payments() {
                     </td>
                     <td>
                       <button
+                        type="button"
                         className="more-button"
-                        onClick={() => alert(`Payment record for ${p.tenant}`)}
+                        aria-label={`View payment for ${p.tenant}`}
+                        onClick={() => setSelectedPayment(p)}
                       >
                         <MoreHorizontal size={17} />
                       </button>
@@ -2305,6 +2484,44 @@ function Payments() {
               <button type="submit" className="button button-primary" disabled={saving}>{saving ? "Saving…" : "Save payment"}</button>
             </div>
           </form>
+        </div>
+      )}
+      {selectedPayment && (
+        <div
+          className="modal-backdrop"
+          onClick={() => setSelectedPayment(null)}
+        >
+          <section
+            className="modal"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="payment-details-title"
+            onClick={(event) => event.stopPropagation()}
+          >
+            <div className="modal-header">
+              <div>
+                <div className="eyebrow">Payment record</div>
+                <h2 id="payment-details-title">{selectedPayment.tenant}</h2>
+              </div>
+              <button
+                type="button"
+                className="more-button"
+                onClick={() => setSelectedPayment(null)}
+                aria-label="Close payment details"
+              >
+                <X size={18} />
+              </button>
+            </div>
+            <div className="metric-list">
+              <div><span>Property</span><strong>{selectedPayment.property}</strong></div>
+              <div><span>Rent month</span><strong>{selectedPayment.monthKey}</strong></div>
+              <div><span>Payment date</span><strong>{selectedPayment.date || "Not recorded"}</strong></div>
+              <div><span>Amount</span><strong>{selectedPayment.amount}</strong></div>
+              <div><span>Method</span><strong>{selectedPayment.method || "Not recorded"}</strong></div>
+              <div><span>Status</span><Badge tone={statusTone(selectedPayment.status)}>{selectedPayment.status}</Badge></div>
+              <div><span>Description</span><strong>{selectedPayment.description || "Rent payment"}</strong></div>
+            </div>
+          </section>
         </div>
       )}
     </>
@@ -2868,7 +3085,253 @@ function SimpleModule({ type }) {
   );
 }
 
-function Login({ onLogin, onSignUp, onResetPassword }) {
+function SettingsPage() {
+  const { profile, user, tenants, updateProfile, signOut } = useWorkspace();
+  const linkedTenant = tenants.find((tenant) => tenant.auth_user_id === user.id);
+  const [fullName, setFullName] = useState(profile.full_name || "");
+  const [email, setEmail] = useState(user.email || "");
+  const [currentPassword, setCurrentPassword] = useState("");
+  const [newPassword, setNewPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
+  const [savingName, setSavingName] = useState(false);
+  const [savingEmail, setSavingEmail] = useState(false);
+  const [savingPassword, setSavingPassword] = useState(false);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+
+  const saveName = async (event) => {
+    event.preventDefault();
+    setError("");
+    setNotice("");
+    setSavingName(true);
+    try {
+      const name = fullName.trim();
+      if (!name) throw new Error("Enter your name.");
+      const { error: updateError } = await supabase.rpc(
+        "update_my_profile_name",
+        { new_full_name: name },
+      );
+      if (updateError) throw updateError;
+      updateProfile({ ...profile, full_name: name });
+      setNotice("Your profile name has been updated.");
+    } catch (saveError) {
+      setError(saveError.message || "Could not update your profile name.");
+    } finally {
+      setSavingName(false);
+    }
+  };
+
+  const saveEmail = async (event) => {
+    event.preventDefault();
+    setError("");
+    setNotice("");
+    setSavingEmail(true);
+    try {
+      const nextEmail = email.trim().toLowerCase();
+      if (!nextEmail) throw new Error("Enter a valid email address.");
+      if (nextEmail === user.email?.toLowerCase()) {
+        throw new Error("Enter a different email address.");
+      }
+      const { error: updateError } = await supabase.auth.updateUser({
+        email: nextEmail,
+      });
+      if (updateError) throw updateError;
+      setNotice(
+        "Check your new email inbox to confirm the address. Your account will keep the current email until confirmation.",
+      );
+    } catch (saveError) {
+      setError(saveError.message || "Could not update your email address.");
+    } finally {
+      setSavingEmail(false);
+    }
+  };
+
+  const savePassword = async (event) => {
+    event.preventDefault();
+    setError("");
+    setNotice("");
+    setSavingPassword(true);
+    try {
+      if (!currentPassword) {
+        throw new Error("Enter your current password.");
+      }
+      if (newPassword.length < 8) {
+        throw new Error("Use at least 8 characters for your new password.");
+      }
+      if (newPassword !== confirmPassword) {
+        throw new Error("New password and confirmation do not match.");
+      }
+      if (currentPassword === newPassword) {
+        throw new Error("Choose a new password different from your current one.");
+      }
+
+      const { error: verifyError } = await supabase.auth.signInWithPassword({
+        email: user.email,
+        password: currentPassword,
+      });
+      if (verifyError) {
+        throw new Error("The current password is incorrect.");
+      }
+
+      const { error: updateError } = await supabase.auth.updateUser({
+        password: newPassword,
+      });
+      if (updateError) throw updateError;
+      setCurrentPassword("");
+      setNewPassword("");
+      setConfirmPassword("");
+      setNotice("Your password has been updated.");
+    } catch (saveError) {
+      setError(saveError.message || "Could not update your password.");
+    } finally {
+      setSavingPassword(false);
+    }
+  };
+
+  return (
+    <>
+      <Header
+        title="Settings"
+        subtitle="Manage your sign-in details and rental account."
+      />
+      <div className="content-body">
+        {error && (
+          <div className="form-error" role="alert">
+            <AlertCircle size={15} /> {error}
+          </div>
+        )}
+        {notice && (
+          <div className="form-notice" role="status">
+            {notice}
+          </div>
+        )}
+        <section className="panel table-panel">
+          <div className="panel-header">
+            <div>
+              <h2>Account details</h2>
+              <p>
+                Signed in as {user.email} ·{" "}
+                {profile.role === "manager" ? "Property manager" : "Tenant"}
+              </p>
+            </div>
+          </div>
+          <form className="settings-form" onSubmit={saveName}>
+            <label>
+              Full name
+              <input
+                required
+                maxLength={120}
+                autoComplete="name"
+                value={fullName}
+                onChange={(event) => setFullName(event.target.value)}
+              />
+            </label>
+            <button className="button button-primary" disabled={savingName}>
+              {savingName ? "Saving…" : "Save name"}
+            </button>
+          </form>
+          {profile.role === "tenant" && (
+            <div className="settings-account-status">
+              <strong>Rental account linking</strong>
+              <p>
+                {linkedTenant
+                  ? `Linked to ${linkedTenant.property}.`
+                  : "Not linked yet. Ask your manager to add your tenant record using your confirmed email address."}
+              </p>
+            </div>
+          )}
+        </section>
+
+        <section className="panel table-panel">
+          <div className="panel-header">
+            <div>
+              <h2>Sign-in email</h2>
+              <p>
+                Changing your email requires confirmation from the new address.
+              </p>
+            </div>
+          </div>
+          <form className="settings-form" onSubmit={saveEmail}>
+            <label>
+              Email address
+              <input
+                required
+                type="email"
+                autoComplete="email"
+                value={email}
+                onChange={(event) => setEmail(event.target.value)}
+              />
+            </label>
+            <button className="button button-primary" disabled={savingEmail}>
+              {savingEmail ? "Sending…" : "Update email"}
+            </button>
+          </form>
+        </section>
+
+        <section className="panel table-panel">
+          <div className="panel-header">
+            <div>
+              <h2>Password</h2>
+              <p>Verify your current password, then enter and confirm a new one.</p>
+            </div>
+          </div>
+          <form
+            className="settings-form settings-password-form"
+            onSubmit={savePassword}
+          >
+            <label>
+              Current password
+              <input
+                required
+                type="password"
+                autoComplete="current-password"
+                value={currentPassword}
+                onChange={(event) => setCurrentPassword(event.target.value)}
+              />
+            </label>
+            <label>
+              New password
+              <input
+                required
+                minLength={8}
+                type="password"
+                autoComplete="new-password"
+                value={newPassword}
+                onChange={(event) => setNewPassword(event.target.value)}
+              />
+            </label>
+            <label>
+              Confirm new password
+              <input
+                required
+                minLength={8}
+                type="password"
+                autoComplete="new-password"
+                value={confirmPassword}
+                onChange={(event) => setConfirmPassword(event.target.value)}
+              />
+            </label>
+            <button className="button button-primary" disabled={savingPassword}>
+              {savingPassword ? "Saving…" : "Update password"}
+            </button>
+          </form>
+        </section>
+
+        <section className="panel table-panel settings-signout">
+          <div>
+            <h2>Sign out</h2>
+            <p>End this session on this device.</p>
+          </div>
+          <button className="button button-secondary" onClick={signOut}>
+            <LogOut size={15} /> Sign out
+          </button>
+        </section>
+      </div>
+    </>
+  );
+}
+
+function Login({ onLogin, onSignUp, onGoogleLogin, onResetPassword }) {
   const [selectedRole, setSelectedRole] = useState("manager");
   const [isSigningUp, setIsSigningUp] = useState(false);
   const [show, setShow] = useState(false);
@@ -2878,6 +3341,7 @@ function Login({ onLogin, onSignUp, onResetPassword }) {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [submitting, setSubmitting] = useState(false);
+  const [googleSubmitting, setGoogleSubmitting] = useState(false);
   const submit = async (e) => {
     e.preventDefault();
     setError("");
@@ -2885,9 +3349,18 @@ function Login({ onLogin, onSignUp, onResetPassword }) {
     setSubmitting(true);
     try {
       if (isSigningUp) {
-        const emailConfirmationRequired = await onSignUp(fullName, email, password);
+        const emailConfirmationRequired = await onSignUp(
+          fullName,
+          email,
+          password,
+          selectedRole,
+        );
         if (emailConfirmationRequired) {
-          setNotice("Your account is ready. Check your email to confirm your address before signing in.");
+          setNotice(
+            selectedRole === "tenant"
+              ? "Your tenant account is registered. Confirm your email, then sign in. Your manager can link your rental record using this email."
+              : "Your manager account is registered. Check your email to confirm your address before signing in.",
+          );
           setIsSigningUp(false);
           setPassword("");
         }
@@ -2911,10 +3384,20 @@ function Login({ onLogin, onSignUp, onResetPassword }) {
       <div className="login-card">
         <div className="login-intro">
           <div className="eyebrow">Private property management</div>
-          <h1>{isSigningUp ? "Create your manager account" : "Welcome back"}</h1>
-          <p>{isSigningUp ? "Set up a secure account for your property workspace." : "Choose your account type to access your rental records."}</p>
+          <h1>
+            {isSigningUp
+              ? `Create your ${selectedRole} account`
+              : `${selectedRole === "manager" ? "Manager" : "Tenant"} sign in`}
+          </h1>
+          <p>
+            {isSigningUp
+              ? selectedRole === "tenant"
+                ? "Register directly. Your manager can link your rental details after you confirm your email."
+                : "Set up a secure account for your property workspace."
+              : "Choose your account type to access your rental records."}
+          </p>
         </div>
-        {!isSigningUp && <div className="role-toggle" aria-label="Choose account type">
+        <div className="role-toggle" aria-label="Choose account type">
           <button
             type="button"
             className={selectedRole === "manager" ? "active" : ""}
@@ -2925,7 +3408,8 @@ function Login({ onLogin, onSignUp, onResetPassword }) {
               setNotice("");
             }}
           >
-            <Building2 size={14} /> Manager
+            <Building2 size={14} />{" "}
+            {isSigningUp ? "Manager" : "Manager login"}
           </button>
           <button
             type="button"
@@ -2937,9 +3421,10 @@ function Login({ onLogin, onSignUp, onResetPassword }) {
               setNotice("");
             }}
           >
-            <Home size={14} /> Tenant
+            <Home size={14} />{" "}
+            {isSigningUp ? "Tenant" : "Tenant login"}
           </button>
-        </div>}
+        </div>
         <form onSubmit={submit}>
           {isSigningUp && (
             <label>
@@ -3019,30 +3504,48 @@ function Login({ onLogin, onSignUp, onResetPassword }) {
           >
             {submitting
               ? isSigningUp ? "Creating account…" : "Signing in…"
-              : isSigningUp ? "Create manager account" : "Sign in"} <ArrowUpRight size={16} />
+              : isSigningUp
+                ? `Create ${selectedRole} account`
+                  : `Sign in as ${selectedRole}`} <ArrowUpRight size={16} />
           </button>
         </form>
+        <div className="auth-divider"><span>or</span></div>
+        <button
+          type="button"
+          className="button button-google button-wide"
+          onClick={() => void continueWithGoogle()}
+          disabled={submitting || googleSubmitting}
+        >
+          <span className="google-mark" aria-hidden="true">G</span>
+          {googleSubmitting
+            ? "Connecting to Google…"
+            : `Continue with Google as ${selectedRole}`}
+        </button>
         <div className="login-note">
           <KeyRound size={14} />
           {isSigningUp
-            ? "Tenant accounts are created by their property manager."
+            ? selectedRole === "tenant"
+              ? "Tenant details stay private until your manager links your record."
+              : "Use your manager account to manage your rental workspace."
             : selectedRole === "manager"
               ? "Sign in with your property manager account."
-              : "Tenant accounts are created by your property manager."}
+              : "Tenant accounts can be registered directly."}
         </div>
-        {selectedRole === "manager" && (
-          <button
-            type="button"
-            className="auth-mode-toggle"
-            onClick={() => {
-              setIsSigningUp((current) => !current);
-              setError("");
-              setNotice("");
-            }}
-          >
-            {isSigningUp ? "Already have an account? Sign in" : "New to Harborstone? Create an account"}
-          </button>
-        )}
+        <button
+          type="button"
+          className="auth-mode-toggle"
+          onClick={() => {
+            setIsSigningUp((current) => !current);
+            setError("");
+            setNotice("");
+          }}
+        >
+          {isSigningUp
+            ? "Already have an account? Sign in"
+            : selectedRole === "tenant"
+              ? "New tenant? Create an account"
+              : "New to Harborstone? Create an account"}
+        </button>
       </div>
       <div className="login-footer">
         Harborstone Property Management · Internal system
@@ -3099,7 +3602,7 @@ function SetInitialPassword({ onComplete }) {
   );
 }
 
-function TenantPortal({ onSignOut }) {
+function TenantPortal({ onSignOut, settingsOpen, onCloseSettings }) {
   const {
     profile,
     user,
@@ -3109,8 +3612,9 @@ function TenantPortal({ onSignOut }) {
     utilities: utilityRows,
     maintenanceRequests,
     reloadWorkspace,
+    navigateToPage,
   } = useWorkspace();
-  const tenant = tenantRows.find((row) => row.auth_user_id === user.id) || tenantRows[0];
+  const tenant = tenantRows.find((row) => row.auth_user_id === user.id);
   const property = propertyRows.find((row) => row.id === tenant?.property_id);
   const now = new Date();
   const currentMonth = now.toISOString().slice(0, 7);
@@ -3162,13 +3666,43 @@ function TenantPortal({ onSignOut }) {
       setSubmittingRequest(false);
     }
   };
+  if (settingsOpen) {
+    return (
+      <div className="tenant-portal">
+        <div className="tenant-portal-top">
+          <div className="login-brand static">
+            <div className="brand-mark"><Building2 size={19} /></div>
+            <span>Harborstone</span>
+          </div>
+          <button
+            type="button"
+            className="button button-secondary"
+            onClick={onCloseSettings}
+          >
+            <ChevronLeft size={15} /> Back to rental portal
+          </button>
+        </div>
+        <SettingsPage />
+      </div>
+    );
+  }
   if (!tenant || !property)
     return (
       <div className="login-shell">
         <div className="login-card">
           <div className="eyebrow">Tenant account</div>
           <h1>Rental account not linked</h1>
-          <p>Ask your property manager to link this login to a tenant and rental home.</p>
+          <p>
+            Your tenant account is registered. Once your property manager adds
+            your tenant record using this verified email address, it will link
+            automatically and your rental details will appear here.
+          </p>
+          <button
+            className="button button-primary"
+            onClick={() => navigateToPage("settings")}
+          >
+            <Settings size={15} /> Account settings
+          </button>
           <button className="button button-secondary" onClick={onSignOut}><LogOut size={15} /> Sign out</button>
         </div>
       </div>
@@ -3429,6 +3963,25 @@ function App() {
         setUser(sessionUser);
         setAuthError("");
       }
+      if (
+        sessionUser.app_metadata?.provider === "google" &&
+        ["manager", "tenant"].includes(
+          sessionStorage.getItem("harborstone-google-role"),
+        )
+      ) {
+        const requestedRole = sessionStorage.getItem(
+          "harborstone-google-role",
+        );
+        try {
+          const { error: roleError } = await supabase.rpc(
+            "complete_google_sign_in",
+            { requested_role: requestedRole },
+          );
+          if (roleError) throw roleError;
+        } finally {
+          sessionStorage.removeItem("harborstone-google-role");
+        }
+      }
       const { data, error } = await supabase
         .from("profiles")
         .select("id, full_name, role")
@@ -3437,7 +3990,7 @@ function App() {
       if (error) throw error;
       if (!data) {
         throw new Error(
-          "Your account profile is missing. Ask your property manager to finish the Supabase setup.",
+          "Your account profile is missing. Apply the latest Supabase migrations, then try signing in again.",
         );
       }
       if (mounted) setProfile(data);
@@ -3522,7 +4075,7 @@ function App() {
     if (!nextProfile) {
       await supabase.auth.signOut();
       throw new Error(
-        "The account has no rental profile yet. Apply the Supabase migration and ask the manager to invite you again.",
+        "The account has no rental profile yet. Apply the latest Supabase migrations, then sign up again or contact support.",
       );
     }
     if (nextProfile.role !== expectedRole) {
@@ -3542,14 +4095,29 @@ function App() {
     setAuthError("");
   };
 
-  const signUpManager = async (fullName, email, password) => {
+  const signInWithGoogle = async (role) => {
+    sessionStorage.setItem("harborstone-google-role", role);
+    const { error } = await supabase.auth.signInWithOAuth({
+      provider: "google",
+      options: {
+        redirectTo: window.location.origin,
+        queryParams: { prompt: "select_account" },
+      },
+    });
+    if (error) {
+      sessionStorage.removeItem("harborstone-google-role");
+      throw error;
+    }
+  };
+
+  const signUpAccount = async (fullName, email, password, role) => {
     const { data, error } = await supabase.auth.signUp({
       email: email.trim(),
       password,
       options: {
         data: {
           full_name: fullName.trim(),
-          account_type: "manager",
+          account_type: role,
         },
         emailRedirectTo: window.location.origin,
       },
@@ -3566,12 +4134,12 @@ function App() {
       .eq("id", data.user.id)
       .maybeSingle();
     if (profileError) throw profileError;
-    if (!newProfile || newProfile.role !== "manager") {
+    if (!newProfile || newProfile.role !== role) {
       const { error: signOutError } = await supabase.auth.signOut();
       if (signOutError) {
-        throw new Error(`Your manager profile could not be loaded, and sign-out failed: ${signOutError.message}`);
+        throw new Error(`Your ${role} profile could not be loaded, and sign-out failed: ${signOutError.message}`);
       }
-      throw new Error("Your account was created but its manager profile could not be loaded. Apply the manager sign-up Supabase migration and try again.");
+      throw new Error(`Your account was created but its ${role} profile could not be loaded. Apply the Supabase sign-up migrations and try again.`);
     }
     setUser(data.user);
     setProfile(newProfile);
@@ -3664,7 +4232,8 @@ function App() {
     return (
       <Login
         onLogin={signIn}
-        onSignUp={signUpManager}
+        onSignUp={signUpAccount}
+        onGoogleLogin={signInWithGoogle}
         onResetPassword={resetPassword}
       />
     );
@@ -3700,7 +4269,10 @@ function App() {
     ...workspace,
     user,
     profile,
+    updateProfile: setProfile,
     signOut,
+    navigateToPage: setPage,
+    openMobileNavigation: () => setMobileOpen(true),
     reloadWorkspace: refreshWorkspace,
     registerProperty,
     workspaceError,
@@ -3708,7 +4280,11 @@ function App() {
   if (profile.role === "tenant")
     return (
       <WorkspaceContext.Provider value={workspaceContext}>
-        <TenantPortal onSignOut={signOut} />
+        <TenantPortal
+          onSignOut={signOut}
+          settingsOpen={page === "settings"}
+          onCloseSettings={() => setPage("dashboard")}
+        />
       </WorkspaceContext.Provider>
     );
   const pageTitle = navItems.find((n) => n.id === page)?.label || "Dashboard";

@@ -167,7 +167,11 @@ async function handle(req, res) {
       if (tenantError) throw tenantError;
       if (!tenant) return apiError(req, res, 404, "Tenant record not found.");
       if (tenant.auth_user_id) {
-        return apiError(req, res, 409, "This tenant already has a login account.");
+        return json(req, res, 200, {
+          invited: false,
+          linked: true,
+          message: "The existing tenant account is linked to this rental record.",
+        });
       }
       const { data: invitation, error: inviteError } =
         await supabaseAdmin.auth.admin.inviteUserByEmail(tenant.email, {

@@ -1409,6 +1409,48 @@ tr:last-child td {
   width: 100%;
   padding: 11px;
 }
+.auth-divider {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 17px 0;
+  color: var(--muted);
+  font-size: 11px;
+}
+.auth-divider::before,
+.auth-divider::after {
+  content: "";
+  height: 1px;
+  flex: 1;
+  background: var(--line);
+}
+.button-google {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  background: #fff;
+  border: 1px solid #d6dcdf;
+  color: #28343a;
+}
+.button-google:hover:not(:disabled) {
+  background: #f7f9fa;
+  border-color: #aeb9be;
+}
+.google-mark {
+  font-family: Arial, sans-serif;
+  font-size: 17px;
+  font-weight: 700;
+  background: conic-gradient(
+    from -45deg,
+    #4285f4 0 25%,
+    #34a853 25% 50%,
+    #fbbc05 50% 75%,
+    #ea4335 75% 100%
+  );
+  color: transparent;
+  background-clip: text;
+}
 .login-note {
   border-top: 1px solid var(--line);
   margin-top: 24px;
@@ -1450,11 +1492,80 @@ tr:last-child td {
   font-size: 10.5px;
   cursor: pointer;
 }
+.settings-form {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+  gap: 14px;
+  padding: 0 20px 20px;
+}
+.settings-password-form {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.settings-password-form button {
+  justify-self: start;
+}
+.settings-form label {
+  display: grid;
+  gap: 7px;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+}
+.settings-form input {
+  width: 100%;
+  min-height: 38px;
+  padding: 9px 11px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  color: var(--ink);
+  background: #fff;
+}
+.settings-account-status {
+  margin: 0 20px 20px;
+  padding: 14px;
+  border-radius: 5px;
+  background: var(--soft-blue);
+  color: var(--ink);
+}
+.settings-account-status p,
+.settings-signout p {
+  margin: 6px 0 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+.settings-signout {
+  padding: 20px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+.settings-signout h2 {
+  margin: 0;
+}
+@media (max-width: 600px) {
+  .settings-form {
+    grid-template-columns: 1fr;
+  }
+  .settings-form button {
+    justify-self: start;
+  }
+}
 .login-footer {
   position: absolute;
   bottom: 22px;
   font-size: 10px;
   color: #a1abb0;
+}
+.dark-mode .settings-form input {
+  background: #122028;
+  color: #e8eef1;
+  border-color: #40515a;
+}
+.dark-mode .button-google {
+  background: #f7f9fa;
+  color: #28343a;
 }
 /* --------------------------------------------------------------------------
    Responsive breakpoints
