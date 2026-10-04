@@ -4,6 +4,7 @@ import React, {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
 } from "react";
 import { createRoot } from "react-dom/client";
@@ -55,6 +56,7 @@ import {
   currencyToNumber,
   loadWorkspace,
   mapPropertyRow,
+  sameId,
 } from "./workspace.jsx";
 import "./styles.css";
 
@@ -882,7 +884,7 @@ function Analytics() {
     ? Math.min(100, Math.round((collected / total) * 100))
     : 0;
   const houseRows = tenantRows.map((tenant) => {
-    const payment = rows.find((row) => row.tenant_id === tenant.id);
+    const payment = rows.find((row) => sameId(row.tenant_id, tenant.id));
     return {
       tenant,
       amount: payment?.amount || "KSh 0",
@@ -1048,7 +1050,7 @@ function Dashboard({ setPage, onAdd }) {
     (payment) => payment.rent_month?.slice(0, 7) === periodKey,
   );
   const occupiedProperties = propertyRows.filter((property) =>
-    tenantRows.some((tenant) => tenant.property_id === property.id),
+    tenantRows.some((tenant) => sameId(tenant.property_id, property.id)),
   );
   const expectedRent = occupiedProperties.reduce(
     (total, property) => total + Number(property.monthly_rent || 0),
@@ -1065,7 +1067,7 @@ function Dashboard({ setPage, onAdd }) {
     ["Partial", "Overdue"].includes(payment.status),
   );
   const sendReminder = async (payment) => {
-    const tenant = tenantRows.find((row) => row.id === payment.tenant_id);
+    const tenant = tenantRows.find((row) => sameId(row.id, payment.tenant_id));
     if (!tenant?.contact) {
       setReminderStatus(`No email address is available for ${payment.tenant}.`);
       return;
@@ -1474,9 +1476,11 @@ function PropertyTable({ compact = false, rows: customRows, onEdit }) {
 function Properties() {
   const {
     properties: propertyRows,
+    tenants: tenantRows,
     user,
     reloadWorkspace,
     registerProperty,
+    registerTenantAssignment,
     workspaceError,
   } = useWorkspace();
   const [query, setQuery] = useState("");
@@ -1490,6 +1494,7 @@ function Properties() {
     purpose: "Residential rental",
     rent: "KSh 0",
     leaseEnd: "",
+    tenantId: "",
   });
   const filtered = propertyRows.filter((property) => {
     const matchesQuery = `${property.address} ${property.houseName} ${property.tenant} ${property.purpose}`
@@ -1508,6 +1513,8 @@ function Properties() {
       purpose: row.purpose || "Residential rental",
       rent: row.rent,
       leaseEnd: row.lease_end || "",
+      tenantId:
+        tenantRows.find((tenant) => sameId(tenant.property_id, row.id))?.id || "",
     });
   };
   const addProperty = () => {
@@ -1519,6 +1526,7 @@ function Properties() {
       purpose: "Residential rental",
       rent: "KSh 0",
       leaseEnd: "",
+      tenantId: "",
     });
   };
   const saveProperty = async (e) => {
@@ -1527,6 +1535,7 @@ function Properties() {
     setSaveError("");
     try {
       let newlyCreatedProperty = null;
+      let propertyId = editing;
       const values = {
         address: draft.address.trim(),
         house_name: draft.houseName.trim(),
@@ -1546,8 +1555,9 @@ function Properties() {
           .single();
         if (error) throw error;
         newlyCreatedProperty = data;
+        propertyId = data.id;
         registerProperty(newlyCreatedProperty);
-        setEditing(null);
+        setEditing(propertyId);
       } else {
         const { error } = await supabase
           .from("properties")
@@ -1555,10 +1565,30 @@ function Properties() {
           .eq("id", editing);
         if (error) throw error;
       }
-      await reloadWorkspace();
-      if (newlyCreatedProperty) {
-        registerProperty(newlyCreatedProperty);
+      if (draft.tenantId) {
+        const tenant = tenantRows.find((row) => sameId(row.id, draft.tenantId));
+        if (!tenant) {
+          throw new Error(
+            "The selected tenant is no longer available. Refresh and try again.",
+          );
+        }
+        if (!sameId(tenant.property_id, propertyId)) {
+          const { error } = await supabase
+            .from("tenants")
+            .update({ property_id: propertyId })
+            .eq("id", tenant.id)
+            .eq("manager_id", user.id)
+            .select("id")
+            .single();
+          if (error) {
+            throw new Error(
+              `The property was saved, but tenant assignment failed: ${error.message}`,
+            );
+          }
+          registerTenantAssignment({ ...tenant, property_id: propertyId });
+        }
       }
+      await reloadWorkspace();
       setEditing(null);
     } catch (error) {
       setSaveError(
@@ -1792,6 +1822,27 @@ function Properties() {
                 }
               />
             </label>
+            <label>
+              Assign tenant
+              <select
+                value={draft.tenantId}
+                onChange={(event) =>
+                  setDraft({ ...draft, tenantId: event.target.value })
+                }
+              >
+                <option value="">Keep existing assignments</option>
+                {tenantRows.map((tenant) => (
+                  <option key={tenant.id} value={tenant.id}>
+                    {tenant.name} ({tenant.contact})
+                  </option>
+                ))}
+              </select>
+              <small>
+                Selecting a tenant assigned to another house moves them here.
+                Other tenants already linked to this house remain linked;
+                leaving this unchanged does not remove any assignments.
+              </small>
+            </label>
             {saveError && (
               <div className="form-error" role="alert">
                 <AlertCircle size={15} /> {saveError}
@@ -1826,6 +1877,7 @@ function Tenants() {
     properties: propertyRecords,
     user,
     reloadWorkspace,
+    registerTenantAssignment,
   } = useWorkspace();
   const [query, setQuery] = useState("");
   const [tenantFilter, setTenantFilter] = useState("All tenants");
@@ -1870,6 +1922,13 @@ function Tenants() {
           .select("id, full_name, email, auth_user_id")
           .single();
         if (error) throw error;
+        registerTenantAssignment({
+          ...data,
+          manager_id: user.id,
+          property_id: draft.property_id,
+          phone: draft.phone.trim() || null,
+          lease_start: draft.since || null,
+        });
         await reloadWorkspace();
         setShowAddForm(false);
         setDraft({
@@ -1882,7 +1941,9 @@ function Tenants() {
         if (data.auth_user_id) {
           setNotice("The existing tenant account was linked to this rental record.");
         } else {
-          await inviteTenant({ id: data.id });
+          setNotice(
+            "Tenant added. They can register later using this email address, and their account will link automatically.",
+          );
         }
       } catch (error) {
         setSaveError(error.message || "Could not save the tenant record.");
@@ -2062,7 +2123,8 @@ function Tenants() {
                 </button>
               </div>
               <p className="modal-copy">
-                Add a tenant record and send them a secure sign-in invitation.
+                Add a tenant record now. You can send a sign-in invitation later
+                if needed.
               </p>
               <label>
                 Full name
@@ -2257,7 +2319,7 @@ function Payments() {
     setSaving(true);
     setSaveError("");
     try {
-      const tenant = tenantRows.find((row) => row.id === draft.tenant_id);
+      const tenant = tenantRows.find((row) => sameId(row.id, draft.tenant_id));
       if (!tenant) throw new Error("Choose a tenant for this payment.");
       const { error } = await supabase.from("payments").insert({
         manager_id: user.id,
@@ -2571,7 +2633,7 @@ function Utilities() {
     setSaving(true);
     setSaveError("");
     try {
-      const tenant = tenantRows.find((row) => row.id === draft.tenant_id);
+      const tenant = tenantRows.find((row) => sameId(row.id, draft.tenant_id));
       if (!tenant) throw new Error("Choose a tenant for this utility bill.");
       const { error } = await supabase.from("utilities").upsert({
         manager_id: user.id,
@@ -3010,7 +3072,7 @@ function SimpleModule({ type }) {
                   <ArrowDownLeft size={14} />
                 </button>
                 <button onClick={() => exportIncomeReport({
-                  expected: tenantRecords.reduce((sum, tenant) => sum + Number(propertyRows.find((property) => property.id === tenant.property_id)?.monthly_rent || 0), 0),
+                  expected: tenantRecords.reduce((sum, tenant) => sum + Number(propertyRows.find((property) => sameId(property.id, tenant.property_id))?.monthly_rent || 0), 0),
                   collected: collectedTotal,
                   expenses: expenseRows.reduce((sum, expense) => sum + expense.amountValue, 0),
                 })}>
@@ -3087,7 +3149,9 @@ function SimpleModule({ type }) {
 
 function SettingsPage() {
   const { profile, user, tenants, updateProfile, signOut } = useWorkspace();
-  const linkedTenant = tenants.find((tenant) => tenant.auth_user_id === user.id);
+  const linkedTenant = tenants.find((tenant) =>
+    sameId(tenant.auth_user_id, user.id),
+  );
   const [fullName, setFullName] = useState(profile.full_name || "");
   const [email, setEmail] = useState(user.email || "");
   const [currentPassword, setCurrentPassword] = useState("");
@@ -3613,15 +3677,29 @@ function TenantPortal({ onSignOut, settingsOpen, onCloseSettings }) {
     maintenanceRequests,
     reloadWorkspace,
     navigateToPage,
+    workspaceError,
   } = useWorkspace();
-  const tenant = tenantRows.find((row) => row.auth_user_id === user.id);
-  const property = propertyRows.find((row) => row.id === tenant?.property_id);
+  const tenant = tenantRows.find((row) =>
+    sameId(row.auth_user_id, user.id),
+  );
+  const property = propertyRows.find((row) =>
+    sameId(row.id, tenant?.property_id),
+  );
   const now = new Date();
   const currentMonth = now.toISOString().slice(0, 7);
-  const currentPayments = paymentRows.filter(
+  const tenantPayments = paymentRows.filter((row) =>
+    sameId(row.tenant_id, tenant?.id),
+  );
+  const tenantUtilities = utilityRows.filter(
+    (row) => sameId(row.tenant_id, tenant?.id),
+  );
+  const tenantMaintenanceRequests = maintenanceRequests.filter(
+    (row) => sameId(row.tenant_id, tenant?.id),
+  );
+  const currentPayments = tenantPayments.filter(
     (row) => row.rent_month?.slice(0, 7) === currentMonth,
   );
-  const currentUtilities = utilityRows.find(
+  const currentUtilities = tenantUtilities.find(
     (row) => row.billing_month?.slice(0, 7) === currentMonth,
   );
   const monthlyRent = Number(property?.monthly_rent || 0);
@@ -3640,10 +3718,23 @@ function TenantPortal({ onSignOut, settingsOpen, onCloseSettings }) {
     ? latestPayment.status
     : "No payment record";
   const managerContact = import.meta.env.VITE_MANAGER_EMAIL;
+  const [refreshing, setRefreshing] = useState(false);
+  const [refreshError, setRefreshError] = useState("");
   const [showMaintenanceForm, setShowMaintenanceForm] = useState(false);
   const [maintenanceDraft, setMaintenanceDraft] = useState("");
   const [maintenanceError, setMaintenanceError] = useState("");
   const [submittingRequest, setSubmittingRequest] = useState(false);
+  const refreshRecords = async () => {
+    setRefreshing(true);
+    setRefreshError("");
+    try {
+      await reloadWorkspace();
+    } catch (error) {
+      setRefreshError(error.message || "Could not refresh your rental records.");
+    } finally {
+      setRefreshing(false);
+    }
+  };
   const submitMaintenanceRequest = async (event) => {
     event.preventDefault();
     if (!tenant || !property) return;
@@ -3717,6 +3808,14 @@ function TenantPortal({ onSignOut, settingsOpen, onCloseSettings }) {
           <span>Harborstone</span>
         </div>
         <div className="tenant-portal-actions">
+          <button
+            type="button"
+            className="button button-secondary"
+            onClick={() => void refreshRecords()}
+            disabled={refreshing}
+          >
+            {refreshing ? "Refreshing…" : "Refresh records"}
+          </button>
           {managerContact && <a className="button button-secondary" href={`mailto:${managerContact}?subject=${encodeURIComponent("Property maintenance")}`}><Mail size={15} /> Contact manager</a>}
           <ProfileMenu onSignOut={onSignOut} />
         </div>
@@ -3727,6 +3826,12 @@ function TenantPortal({ onSignOut, settingsOpen, onCloseSettings }) {
         <p className="tenant-welcome">
           Your rental information for {property.address} · {property.houseName}.
         </p>
+        {(refreshError || workspaceError) && (
+          <div className="form-error" role="alert">
+            <AlertCircle size={15} />
+            {refreshError || workspaceError}
+          </div>
+        )}
         <div className="tenant-portal-grid">
           <div className="panel">
             <div className="panel-header">
@@ -3778,8 +3883,16 @@ function TenantPortal({ onSignOut, settingsOpen, onCloseSettings }) {
                 </strong>
               </div>
               <div>
+                <span>Lease started</span>
+                <strong>{tenant.since || "Not recorded"}</strong>
+              </div>
+              <div>
                 <span>Lease ends</span>
-                <strong>{formatDate(property.lease_end)}</strong>
+                <strong>{formatDate(tenant.lease_end || property.lease_end)}</strong>
+              </div>
+              <div>
+                <span>Monthly rent</span>
+                <strong>{formatKes(monthlyRent)}</strong>
               </div>
               <div>
                 <span>Property manager</span>
@@ -3789,13 +3902,46 @@ function TenantPortal({ onSignOut, settingsOpen, onCloseSettings }) {
           </div>
         </div>
         <RecordsCalendar
-          records={paymentRows.map((payment) => ({
+          records={tenantPayments.map((payment) => ({
             ...payment,
             date: payment.calendarDate,
             description: payment.description || "Rent payment",
           }))}
           audience="tenant"
         />
+        <div className="panel tenant-statement">
+          <div className="panel-header">
+            <div>
+              <h2>Utility history</h2>
+              <p>Charges recorded for your rental home.</p>
+            </div>
+          </div>
+          <div className="tenant-history">
+            {tenantUtilities.map((utility) => (
+              <div key={utility.id}>
+                <span className="history-date">
+                  {formatDate(utility.billing_month)}
+                </span>
+                <strong>
+                  Water {utility.water} · Electricity {utility.electricity} ·
+                  Waste {utility.waste}
+                </strong>
+                <span>{utility.status}</span>
+                <b>
+                  {formatKes(
+                    utility.waterValue +
+                      utility.electricityValue +
+                      utility.wasteValue,
+                  )}
+                </b>
+                <Badge tone={statusTone(utility.status)}>{utility.status}</Badge>
+              </div>
+            ))}
+            {tenantUtilities.length === 0 && (
+              <p className="calendar-empty">No utility charges recorded yet.</p>
+            )}
+          </div>
+        </div>
         <div className="panel tenant-maintenance">
           <div className="panel-header">
             <div>
@@ -3811,14 +3957,14 @@ function TenantPortal({ onSignOut, settingsOpen, onCloseSettings }) {
               <Plus size={15} /> New request
             </button>
           </div>
-          {maintenanceRequests.length === 0 ? (
+          {tenantMaintenanceRequests.length === 0 ? (
             <div className="tenant-maintenance-empty">
               <CheckCircle2 size={17} />
               <span>You have no open requests.</span>
             </div>
           ) : (
             <div className="tenant-request-list">
-              {maintenanceRequests.map((request) => (
+              {tenantMaintenanceRequests.map((request) => (
                 <div key={request.id}>
                   <span className="tenant-request-icon">
                     <ClipboardList size={16} />
@@ -3845,7 +3991,7 @@ function TenantPortal({ onSignOut, settingsOpen, onCloseSettings }) {
                 exportPdf(
                   "Tenant payment statement",
                   ["Date", "Description", "Method", "Amount", "Status"],
-                  paymentRows.map((payment) => [
+                  tenantPayments.map((payment) => [
                     payment.date,
                     payment.description,
                     payment.method,
@@ -3859,7 +4005,7 @@ function TenantPortal({ onSignOut, settingsOpen, onCloseSettings }) {
             </button>
           </div>
           <div className="tenant-history">
-            {paymentRows.map((payment) => (
+            {tenantPayments.map((payment) => (
               <div key={payment.id}>
                 <span className="history-date">{payment.date}</span>
                 <strong>{payment.description}</strong>
@@ -3868,7 +4014,7 @@ function TenantPortal({ onSignOut, settingsOpen, onCloseSettings }) {
                 <Badge tone={statusTone(payment.status)}>{payment.status}</Badge>
               </div>
             ))}
-            {paymentRows.length === 0 && <p className="calendar-empty">No payment history has been recorded yet.</p>}
+            {tenantPayments.length === 0 && <p className="calendar-empty">No payment history has been recorded yet.</p>}
           </div>
         </div>
       </div>
@@ -3936,6 +4082,7 @@ function App() {
   const [authError, setAuthError] = useState("");
   const [passwordRecoveryRequired, setPasswordRecoveryRequired] = useState(false);
   const [workspace, setWorkspace] = useState(null);
+  const workspaceRequestId = useRef(0);
   const [workspaceLoading, setWorkspaceLoading] = useState(false);
   const [workspaceError, setWorkspaceError] = useState("");
   const [darkMode, setDarkMode] = useState(
@@ -3993,6 +4140,16 @@ function App() {
           "Your account profile is missing. Apply the latest Supabase migrations, then try signing in again.",
         );
       }
+      if (data.role === "tenant") {
+        const { error: tenantRecordError } = await supabase.rpc(
+          "ensure_signed_in_tenant_record",
+        );
+        if (tenantRecordError) {
+          throw new Error(
+            `Could not register your tenant profile with the manager: ${tenantRecordError.message}`,
+          );
+        }
+      }
       if (mounted) setProfile(data);
     };
     supabase.auth
@@ -4032,15 +4189,24 @@ function App() {
 
   const refreshWorkspace = async () => {
     if (!user || !profile) return;
+    const requestId = ++workspaceRequestId.current;
     setWorkspaceLoading(true);
     setWorkspaceError("");
     try {
-      const nextWorkspace = await loadWorkspace(supabase, profile);
-      setWorkspace(nextWorkspace);
+      const nextWorkspace = await loadWorkspace(supabase, profile, user.id);
+      if (requestId === workspaceRequestId.current) {
+        setWorkspace(nextWorkspace);
+      }
     } catch (error) {
-      setWorkspaceError(`Could not load rental records: ${error.message}`);
+      const message = `Could not load rental records: ${error.message}`;
+      if (requestId === workspaceRequestId.current) {
+        setWorkspaceError(message);
+      }
+      throw new Error(message, { cause: error });
     } finally {
-      setWorkspaceLoading(false);
+      if (requestId === workspaceRequestId.current) {
+        setWorkspaceLoading(false);
+      }
     }
   };
 
@@ -4048,16 +4214,89 @@ function App() {
     setWorkspace((currentWorkspace) => {
       if (!currentWorkspace) return currentWorkspace;
       const properties = [
-        ...currentWorkspace.properties.filter((row) => row.id !== property.id),
+        ...currentWorkspace.properties.filter(
+          (row) => !sameId(row.id, property.id),
+        ),
         mapPropertyRow(property),
       ].sort((left, right) => left.address.localeCompare(right.address));
       return { ...currentWorkspace, properties };
     });
   };
 
+  const registerTenantAssignment = (tenant) => {
+    setWorkspace((currentWorkspace) => {
+      if (!currentWorkspace) return currentWorkspace;
+      const property = currentWorkspace.properties.find(
+        (row) => sameId(row.id, tenant.property_id),
+      );
+      if (!property) return currentWorkspace;
+      const registeredTenant = {
+        ...tenant,
+        id: tenant.id,
+        name: tenant.name || tenant.full_name,
+        initials: tenant.initials || initials(tenant.full_name || tenant.name),
+        contact: tenant.contact || tenant.email,
+        property_id: tenant.property_id,
+        property: `${property.address} · ${property.houseName}`,
+        monthlyRent: Number(property.monthly_rent || 0),
+        since: tenant.since || formatDate(tenant.lease_start),
+        status: tenant.status || "No payment record",
+      };
+      const tenants = [
+        ...currentWorkspace.tenants.filter(
+          (row) => !sameId(row.id, tenant.id),
+        ),
+        registeredTenant,
+      ];
+      const properties = currentWorkspace.properties.map((row) =>
+        mapPropertyRow(row, tenants),
+      );
+      return { ...currentWorkspace, tenants, properties };
+    });
+  };
+
   useEffect(() => {
     if (!user || !profile) return;
-    void refreshWorkspace();
+    let active = true;
+    let refreshTimeout;
+    const refreshIfVisible = () => {
+      if (active && document.visibilityState === "visible") {
+        window.clearTimeout(refreshTimeout);
+        refreshTimeout = window.setTimeout(() => {
+          void refreshWorkspace().catch(() => {});
+        }, 250);
+      }
+    };
+    void refreshWorkspace().catch(() => {});
+    const interval = window.setInterval(refreshIfVisible, 30_000);
+    window.addEventListener("focus", refreshIfVisible);
+    document.addEventListener("visibilitychange", refreshIfVisible);
+    const channelTables = [
+      "properties",
+      "tenants",
+      "payments",
+      "utilities",
+      "expenses",
+      "maintenance_requests",
+    ];
+    let channel = supabase.channel(`workspace:${user.id}`);
+    for (const table of channelTables) {
+      channel = channel.on(
+        "postgres_changes",
+        { event: "*", schema: "public", table },
+        refreshIfVisible,
+      );
+    }
+    channel.subscribe();
+    return () => {
+      active = false;
+      workspaceRequestId.current += 1;
+      window.clearInterval(interval);
+      window.clearTimeout(refreshTimeout);
+      window.removeEventListener("focus", refreshIfVisible);
+      document.removeEventListener("visibilitychange", refreshIfVisible);
+      void supabase.removeChannel(channel);
+    };
   }, [user?.id, profile?.id, profile?.role]);
 
   const signIn = async (email, password, expectedRole) => {
@@ -4088,6 +4327,16 @@ function App() {
       throw new Error(
         `This account is registered as a ${nextProfile.role}. Choose "${nextProfile.role === "manager" ? "Manager" : "Tenant"}" and try again.`,
       );
+    }
+    if (nextProfile.role === "tenant") {
+      const { error: tenantRecordError } = await supabase.rpc(
+        "ensure_signed_in_tenant_record",
+      );
+      if (tenantRecordError) {
+        throw new Error(
+          `Could not register your tenant profile with the manager: ${tenantRecordError.message}`,
+        );
+      }
     }
     setUser(data.user);
     setProfile(nextProfile);
@@ -4141,6 +4390,16 @@ function App() {
       }
       throw new Error(`Your account was created but its ${role} profile could not be loaded. Apply the Supabase sign-up migrations and try again.`);
     }
+    if (newProfile.role === "tenant") {
+      const { error: tenantRecordError } = await supabase.rpc(
+        "ensure_signed_in_tenant_record",
+      );
+      if (tenantRecordError) {
+        throw new Error(
+          `Your account was created, but the manager could not receive your tenant profile: ${tenantRecordError.message}`,
+        );
+      }
+    }
     setUser(data.user);
     setProfile(newProfile);
     setPage("dashboard");
@@ -4188,8 +4447,9 @@ function App() {
           </p>
           <ol>
             <li>
-              Apply <code>supabase/migrations/20261001000000_initial_schema.sql</code>{" "}
-              in the Supabase SQL editor.
+              Apply every SQL migration in{" "}
+              <code>supabase/migrations</code> in timestamp order, including the
+              latest data-sync migration.
             </li>
             <li>
               Set <code>VITE_SUPABASE_URL</code> and{" "}
@@ -4239,7 +4499,7 @@ function App() {
     );
   if (passwordRecoveryRequired || user.user_metadata?.must_set_password)
     return <SetInitialPassword onComplete={completeTenantSetup} />;
-  if (workspaceLoading || !workspace)
+  if (!workspace)
     return (
       <div className="login-shell">
         <div className="login-card">
@@ -4251,7 +4511,7 @@ function App() {
               </div>
               <button
                 className="button button-primary"
-                onClick={refreshWorkspace}
+                onClick={() => void refreshWorkspace().catch(() => {})}
               >
                 Retry loading records
               </button>
@@ -4275,7 +4535,9 @@ function App() {
     openMobileNavigation: () => setMobileOpen(true),
     reloadWorkspace: refreshWorkspace,
     registerProperty,
+    registerTenantAssignment,
     workspaceError,
+    workspaceLoading,
   };
   if (profile.role === "tenant")
     return (
@@ -4419,7 +4681,25 @@ function App() {
           aria-label="Close navigation"
         />
       )}
-      <main className="main-content">{render}</main>
+      <main className="main-content">
+        {workspaceError && (
+          <div className="workspace-sync-error" role="alert">
+            <AlertCircle size={15} />
+            <span>
+              {workspaceError} Showing the last successfully loaded data.
+            </span>
+            <button
+              type="button"
+              className="button button-secondary"
+              disabled={workspaceLoading}
+              onClick={() => void refreshWorkspace().catch(() => {})}
+            >
+              {workspaceLoading ? "Refreshing…" : "Retry"}
+            </button>
+          </div>
+        )}
+        {render}
+      </main>
     </div>
     </WorkspaceContext.Provider>
   );

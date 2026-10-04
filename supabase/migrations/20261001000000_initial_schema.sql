@@ -25,7 +25,7 @@ create table public.tenants (
   id uuid primary key default gen_random_uuid(),
   manager_id uuid not null references public.profiles (id) on delete cascade,
   auth_user_id uuid unique references auth.users (id) on delete set null,
-  property_id uuid not null references public.properties (id) on delete restrict,
+  property_id uuid references public.properties (id) on delete restrict,
   full_name text not null,
   email text not null,
   phone text,

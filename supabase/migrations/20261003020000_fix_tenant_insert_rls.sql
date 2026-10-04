@@ -44,5 +44,8 @@ create policy "Managers can manage their tenant records"
   with check (
     manager_id = (select auth.uid())
     and (select public.is_property_manager())
-    and (select public.manager_owns_property(property_id))
+    and (
+      property_id is null
+      or (select public.manager_owns_property(property_id))
+    )
   );

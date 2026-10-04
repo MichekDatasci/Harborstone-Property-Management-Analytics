@@ -222,6 +222,21 @@ textarea:focus-visible {
   flex: 1;
   min-width: 0;
 }
+.workspace-sync-error {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 12px 24px 0;
+  padding: 10px 12px;
+  border: 1px solid #e7c8a0;
+  border-radius: 6px;
+  background: #fff7eb;
+  color: #80551d;
+  font-size: 12px;
+}
+.workspace-sync-error span {
+  flex: 1;
+}
 /* --------------------------------------------------------------------------
    Header and page navigation
    -------------------------------------------------------------------------- */

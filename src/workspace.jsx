@@ -40,9 +40,16 @@ function capitalizeStatus(value) {
   return value.charAt(0).toUpperCase() + value.slice(1);
 }
 
-function throwIfError(result) {
-  if (result.error) throw result.error;
-  return result.data || [];
+async function loadAllRows(queryPage) {
+  const pageSize = 1000;
+  const rows = [];
+
+  for (let from = 0; ; from += pageSize) {
+    const { data, error } = await queryPage(from, from + pageSize - 1);
+    if (error) throw error;
+    rows.push(...(data || []));
+    if (!data || data.length < pageSize) return rows;
+  }
 }
 
 function propertyLabel(property) {
@@ -50,10 +57,15 @@ function propertyLabel(property) {
   return `${property.address} · ${property.house_name}`;
 }
 
+export function sameId(left, right) {
+  return left != null && right != null && String(left) === String(right);
+}
+
 function getTenantStatus(tenant, paymentRows, currentMonth) {
   const currentPayment = paymentRows.find(
     (payment) =>
-      payment.tenant_id === tenant.id && monthKey(payment.rent_month) === currentMonth,
+      sameId(payment.tenant_id, tenant.id) &&
+      monthKey(payment.rent_month) === currentMonth,
   );
 
   if (!currentPayment) return "No payment record";
@@ -64,7 +76,9 @@ function getTenantStatus(tenant, paymentRows, currentMonth) {
 }
 
 export function mapPropertyRow(property, tenantRows = []) {
-  const tenants = tenantRows.filter((tenant) => tenant.property_id === property.id);
+  const tenants = tenantRows.filter((tenant) =>
+    sameId(tenant.property_id, property.id),
+  );
 
   return {
     ...property,
@@ -77,28 +91,123 @@ export function mapPropertyRow(property, tenantRows = []) {
   };
 }
 
-export async function loadWorkspace(supabase, profile) {
-  const results = await Promise.all([
-    supabase.from("properties").select("*").order("address"),
-    supabase
+export async function loadWorkspace(supabase, profile, userId) {
+  let results;
+  if (profile.role === "tenant") {
+    if (!userId) throw new Error("A signed-in tenant account is required.");
+    const { data, error } = await supabase
       .from("tenants")
       .select("*, property:properties(address, house_name, code, monthly_rent, lease_end)")
-      .order("full_name"),
-    supabase
-      .from("payments")
-      .select("*, tenant:tenants(full_name), property:properties(address, house_name)")
-      .order("rent_month", { ascending: false })
-      .order("payment_date", { ascending: false, nullsFirst: false }),
-    supabase
-      .from("utilities")
-      .select("*, tenant:tenants(full_name, email), property:properties(address, house_name)")
-      .order("billing_month", { ascending: false }),
-    supabase.from("expenses").select("*").order("expense_date", { ascending: false }),
-    supabase
-      .from("maintenance_requests")
-      .select("*, tenant:tenants(full_name), property:properties(address, house_name)")
-      .order("created_at", { ascending: false }),
-  ]);
+      .eq("auth_user_id", userId)
+      .limit(2);
+    if (error) throw error;
+    if (data.length > 1) {
+      throw new Error(
+        "This login is linked to multiple tenant records. Ask your manager to correct the account link.",
+      );
+    }
+    const tenantRows = data;
+    const tenantId = tenantRows[0]?.id;
+    const propertyIds = tenantRows.map((tenant) => tenant.property_id);
+    const loadTenantRows = (table, selection, configure) =>
+      tenantId
+        ? loadAllRows((from, to) =>
+            configure(supabase.from(table).select(selection))
+              .order("id")
+              .range(from, to),
+          )
+        : Promise.resolve([]);
+
+    const [propertyRows, paymentRows, utilityRows, maintenanceRows] =
+      await Promise.all([
+        propertyIds.length
+          ? loadAllRows((from, to) =>
+              supabase
+                .from("properties")
+                .select("*")
+                .in("id", propertyIds)
+                .order("address")
+                .order("id")
+                .range(from, to),
+            )
+          : Promise.resolve([]),
+        loadTenantRows(
+          "payments",
+          "*, tenant:tenants(full_name), property:properties(address, house_name)",
+          (query) => query.eq("tenant_id", tenantId),
+        ),
+        loadTenantRows(
+          "utilities",
+          "*, tenant:tenants(full_name, email), property:properties(address, house_name)",
+          (query) => query.eq("tenant_id", tenantId),
+        ),
+        loadTenantRows(
+          "maintenance_requests",
+          "*, tenant:tenants(full_name), property:properties(address, house_name)",
+          (query) => query.eq("tenant_id", tenantId),
+        ),
+      ]);
+    results = [
+      propertyRows,
+      tenantRows,
+      paymentRows,
+      utilityRows,
+      [],
+      maintenanceRows,
+    ];
+  } else {
+    results = await Promise.all([
+      loadAllRows((from, to) =>
+        supabase
+          .from("properties")
+          .select("*")
+          .order("address")
+          .order("id")
+          .range(from, to),
+      ),
+      loadAllRows((from, to) =>
+        supabase
+          .from("tenants")
+          .select("*, property:properties(address, house_name, code, monthly_rent, lease_end)")
+          .order("full_name")
+          .order("id")
+          .range(from, to),
+      ),
+      loadAllRows((from, to) =>
+        supabase
+          .from("payments")
+          .select("*, tenant:tenants(full_name), property:properties(address, house_name)")
+          .order("rent_month", { ascending: false })
+          .order("payment_date", { ascending: false, nullsFirst: false })
+          .order("id")
+          .range(from, to),
+      ),
+      loadAllRows((from, to) =>
+        supabase
+          .from("utilities")
+          .select("*, tenant:tenants(full_name, email), property:properties(address, house_name)")
+          .order("billing_month", { ascending: false })
+          .order("id")
+          .range(from, to),
+      ),
+      loadAllRows((from, to) =>
+        supabase
+          .from("expenses")
+          .select("*")
+          .order("expense_date", { ascending: false })
+          .order("id")
+          .range(from, to),
+      ),
+      loadAllRows((from, to) =>
+        supabase
+          .from("maintenance_requests")
+          .select("*, tenant:tenants(full_name), property:properties(address, house_name)")
+          .order("created_at", { ascending: false })
+          .order("id")
+          .range(from, to),
+      ),
+    ]);
+  }
 
   const [
     propertyRows,
@@ -107,7 +216,7 @@ export async function loadWorkspace(supabase, profile) {
     utilityRows,
     expenseRows,
     maintenanceRows,
-  ] = results.map(throwIfError);
+  ] = results;
 
   const currentMonth = new Date().toISOString().slice(0, 7);
 
@@ -124,7 +233,9 @@ export async function loadWorkspace(supabase, profile) {
     phone: tenant.phone,
     property_id: tenant.property_id,
     monthlyRent: Number(tenant.property?.monthly_rent || 0),
-    property: tenant.property ? propertyLabel(tenant.property) : "Property unavailable",
+    property: tenant.property
+      ? propertyLabel(tenant.property)
+      : "Awaiting house assignment",
     since: formatDate(tenant.lease_start),
     status: getTenantStatus(tenant, paymentRows, currentMonth),
   }));
