@@ -1,4 +1,4 @@
-import { supabase } from './lib/supabase'
+import { supabase } from './src/lib/supabase'
 
 async function testConnection() {
   const { data, error } = await supabase

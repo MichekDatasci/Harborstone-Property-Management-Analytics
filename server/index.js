@@ -151,6 +151,100 @@ async function handle(req, res) {
       schedulerEnabled,
       supabaseConfigured: Boolean(supabaseAdmin),
     });
+  if (req.method === "POST" && url.pathname === "/api/tenant-payments") {
+    try {
+      if (!supabaseAdmin) {
+        return apiError(
+          req,
+          res,
+          503,
+          "Supabase server configuration is missing. Configure SUPABASE_URL, SUPABASE_ANON_KEY, and SUPABASE_SERVICE_ROLE_KEY.",
+        );
+      }
+      const token = req.headers.authorization?.startsWith("Bearer ")
+        ? req.headers.authorization.slice(7)
+        : "";
+      if (!token) {
+        return apiError(req, res, 401, "Sign in to submit a payment receipt.");
+      }
+      const { data: authData, error: authError } =
+        await supabaseAdmin.auth.getUser(token);
+      if (authError || !authData.user) {
+        return apiError(req, res, 401, "Your session is invalid or expired. Sign in again.");
+      }
+
+      let body;
+      try {
+        body = JSON.parse((await readBody(req)) || "{}");
+      } catch {
+        return apiError(req, res, 400, "Request body must be valid JSON.");
+      }
+      if (!body || typeof body !== "object" || Array.isArray(body)) {
+        return apiError(req, res, 400, "Request body must be a JSON object.");
+      }
+      const tenantId =
+        typeof body.tenantId === "string" ? body.tenantId : "";
+      if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(tenantId)) {
+        return apiError(req, res, 400, "A valid tenant record is required.");
+      }
+
+      const amount = Number(body.amount);
+      if (!Number.isFinite(amount) || amount < 0.01 || amount > 9999999999.99) {
+        return apiError(req, res, 400, "Enter a valid payment amount.");
+      }
+      const rentMonth =
+        typeof body.rentMonth === "string" ? body.rentMonth : "";
+      if (!/^\d{4}-(0[1-9]|1[0-2])-01$/.test(rentMonth)) {
+        return apiError(req, res, 400, "A valid rent month is required.");
+      }
+      const transactionReference =
+        typeof body.transactionReference === "string"
+          ? body.transactionReference.trim().toUpperCase()
+          : "";
+      if (!/^[A-Z0-9]{6,20}$/.test(transactionReference)) {
+        return apiError(req, res, 400, "Enter the 6–20 character M-Pesa receipt code.");
+      }
+
+      const { data: tenant, error: tenantError } = await supabaseAdmin
+        .from("tenants")
+        .select("id, manager_id, property_id")
+        .eq("id", tenantId)
+        .eq("auth_user_id", authData.user.id)
+        .maybeSingle();
+      if (tenantError) throw tenantError;
+      if (!tenant) {
+        return apiError(req, res, 403, "This tenant account is not linked to that rental record.");
+      }
+
+      const { error: insertError } = await supabaseAdmin.from("payments").insert({
+        manager_id: tenant.manager_id,
+        tenant_id: tenant.id,
+        property_id: tenant.property_id,
+        rent_month: rentMonth,
+        payment_date: null,
+        amount: Math.round(amount * 100) / 100,
+        method: "Pochi la Biashara",
+        status: "pending",
+        description: "Tenant-submitted Pochi payment; awaiting manager verification",
+        transaction_reference: transactionReference,
+      });
+      if (insertError?.code === "23505") {
+        return apiError(req, res, 409, "This M-Pesa receipt code has already been submitted.");
+      }
+      if (insertError) throw insertError;
+      return json(req, res, 201, {
+        submitted: true,
+        message: "Payment receipt submitted for manager verification.",
+      });
+    } catch (error) {
+      return apiError(
+        req,
+        res,
+        500,
+        `Could not submit the payment receipt: ${error.message}`,
+      );
+    }
+  }
   if (req.method === "POST" && url.pathname === "/api/tenants/invite") {
     try {
       const manager = await requireManager(req);

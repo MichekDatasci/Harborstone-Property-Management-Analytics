@@ -1,0 +1,119 @@
+import React, { useState } from "react";
+import { supabase } from "../supabase";
+
+export function TenantPaymentForm({ tenantId, onPaymentSuccess }) {
+  const [amount, setAmount] = useState("");
+  const [paymentMethod, setPaymentMethod] = useState("M-Pesa");
+  const [reference, setReference] = useState("");
+  const [loading, setLoading] = useState(false);
+  const [message, setMessage] = useState(null);
+
+  const handlePayment = async (e) => {
+    e.preventDefault();
+    setLoading(true);
+    setMessage(null);
+
+    try {
+      const { data, error } = await supabase
+        .from("payments")
+        .insert([
+          {
+            tenant_id: tenantId,
+            amount: parseFloat(amount),
+            payment_method: paymentMethod,
+            reference_code: reference,
+            status: "completed",
+            created_at: new Date().toISOString()
+          }
+        ]);
+
+      if (error) throw error;
+
+      setMessage({ type: "success", text: "Payment submitted successfully!" });
+      setAmount("");
+      setReference("");
+      
+      if (onPaymentSuccess) {
+        onPaymentSuccess();
+      }
+    } catch (err) {
+      console.error("Payment error:", err);
+      setMessage({ type: "error", text: err.message || "Failed to process payment." });
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  return (
+    <div style={{ padding: "1.5rem", border: "1px solid #ccc", borderRadius: "8px", maxWidth: "400px" }}>
+      <h3>Make a Rent Payment</h3>
+
+      {message && (
+        <div style={{
+          padding: "0.5rem 1rem",
+          marginBottom: "1rem",
+          color: message.type === "success" ? "green" : "red",
+          backgroundColor: message.type === "success" ? "#e6ffe6" : "#ffe6e6",
+          borderRadius: "4px"
+        }}>
+          {message.text}
+        </div>
+      )}
+
+      <form onSubmit={handlePayment}>
+        <div style={{ marginBottom: "1rem" }}>
+          <label style={{ display: "block", marginBottom: "0.5rem" }}>Amount (KES)</label>
+          <input
+            type="number"
+            value={amount}
+            onChange={(e) => setAmount(e.target.value)}
+            placeholder="e.g. 15000"
+            required
+            style={{ width: "100%", padding: "0.5rem" }}
+          />
+        </div>
+
+        <div style={{ marginBottom: "1rem" }}>
+          <label style={{ display: "block", marginBottom: "0.5rem" }}>Payment Method</label>
+          <select
+            value={paymentMethod}
+            onChange={(e) => setPaymentMethod(e.target.value)}
+            style={{ width: "100%", padding: "0.5rem" }}
+          >
+            <option value="M-Pesa">M-Pesa</option>
+            <option value="Bank Transfer">Bank Transfer</option>
+            <option value="Cash">Cash</option>
+          </select>
+        </div>
+
+        <div style={{ marginBottom: "1rem" }}>
+          <label style={{ display: "block", marginBottom: "0.5rem" }}>Transaction / Reference Code</label>
+          <input
+            type="text"
+            value={reference}
+            onChange={(e) => setReference(e.target.value)}
+            placeholder="e.g. QX12345678"
+            required
+            style={{ width: "100%", padding: "0.5rem" }}
+          />
+        </div>
+
+        <button
+          type="submit"
+          disabled={loading}
+          style={{
+            width: "100%",
+            padding: "0.75rem",
+            backgroundColor: "#2563eb",
+            color: "white",
+            border: "none",
+            borderRadius: "4px",
+            cursor: "pointer"
+          }}
+        >
+          {loading ? "Processing..." : "Submit Payment"}
+        </button>
+      </form>
+    </div>
+  );
+}

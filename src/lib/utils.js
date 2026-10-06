@@ -1,3 +1,31 @@
+import { supabase } from "../supabase.js";
+export const saveUtilityBill = async ({
+  managerId,
+  tenantId,
+  propertyId,
+  month,
+  water,
+  electricity,
+  waste,
+}) => {
+  const { data, error } = await supabase
+    .from("utilities")
+    .upsert(
+      {
+        manager_id: managerId,
+        tenant_id: tenantId,
+        property_id: propertyId,
+        billing_month: month,
+        water,
+        electricity,
+        waste,
+      },
+      { onConflict: "tenant_id,billing_month" }
+    );
+
+  return { data, error };
+};
+
 export const initials = (name = "") =>
   name
     .trim()
@@ -27,4 +55,14 @@ export const generatePropertyCode = () => {
   }
 
   return `HS-${value.toUpperCase()}`;
+};
+// Export formatDate helper inside lib/utils.js
+export const formatDate = (dateString) => {
+  if (!dateString) return "";
+  const date = new Date(dateString);
+  return date.toLocaleDateString("en-US", {
+    year: "numeric",
+    month: "short",
+    day: "numeric",
+  });
 };

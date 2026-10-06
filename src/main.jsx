@@ -1,13 +1,16 @@
-import { generatePropertyCode, initials, formatKes } from "./lib/utils.js";
-import React, {
+ import React, {
   createContext,
   useContext,
   useEffect,
   useMemo,
   useRef,
-  useState,
-} from "react";
-import { createRoot } from "react-dom/client";
+  useState
+} from 'react';
+import {PaymentTracker} from "./lib/PaymentTracker.jsx";
+import { createRoot } from 'react-dom/client';
+import { supabase, supabaseConfigured } from './supabase';
+import { formatDate } from './lib/utils.js';
+import { generatePropertyCode, initials, formatKes } from './lib/utils.js';
 import {
   AlertCircle,
   ArrowDownLeft,
@@ -51,7 +54,6 @@ import {
   Sun,
   Download,
 } from "lucide-react";
-import { supabase, supabaseConfigured } from "./supabase";
 import {
   currencyToNumber,
   loadWorkspace,
@@ -644,10 +646,13 @@ const apiBaseUrl = (import.meta.env.VITE_API_URL || "").replace(/\/$/, "");
 function apiUrl(path) {
   return `${apiBaseUrl}${path}`;
 }
-async function apiRequest(path, body) {
+async function apiRequest(path, body, accessToken) {
   const response = await fetch(apiUrl(path), {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: {
+      "Content-Type": "application/json",
+      ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}),
+    },
     body: JSON.stringify(body),
   });
   let result;
@@ -2291,6 +2296,8 @@ function Payments() {
   const [selectedPayment, setSelectedPayment] = useState(null);
   const [saveError, setSaveError] = useState("");
   const [saving, setSaving] = useState(false);
+  const [confirmingPayment, setConfirmingPayment] = useState(false);
+  const [reviewError, setReviewError] = useState("");
   const [draft, setDraft] = useState({
     tenant_id: "",
     payment_date: new Date().toISOString().slice(0, 10),
@@ -2314,6 +2321,40 @@ function Payments() {
     .filter((p) => ["Paid", "Partial"].includes(p.status))
     .reduce((sum, p) => sum + Number(p.amount || 0), 0);
   const monthExpected = tenantRows.reduce((sum, tenant) => sum + tenant.monthlyRent, 0);
+  const confirmPayment = async () => {
+    if (!selectedPayment) return;
+    setConfirmingPayment(true);
+    setReviewError("");
+    try {
+      const paymentDate = new Date().toISOString().slice(0, 10);
+      const { data, error } = await supabase
+        .from("payments")
+        .update({ status: "paid", payment_date: paymentDate })
+        .eq("id", selectedPayment.id)
+        .eq("status", "pending")
+        .select("id")
+        .maybeSingle();
+      if (error) throw error;
+      if (!data) {
+        throw new Error("This payment is no longer pending. Refresh the payment register.");
+      }
+      setSelectedPayment((payment) => ({
+        ...payment,
+        status: "Paid",
+        payment_date: paymentDate,
+        date: formatDate(paymentDate),
+      }));
+      try {
+        await reloadWorkspace();
+      } catch {
+        setReviewError("Payment confirmed, but the register could not refresh.");
+      }
+    } catch (error) {
+      setReviewError(error.message || "Could not confirm this payment.");
+    } finally {
+      setConfirmingPayment(false);
+    }
+  };
   const savePayment = async (event) => {
     event.preventDefault();
     setSaving(true);
@@ -2580,9 +2621,26 @@ function Payments() {
               <div><span>Payment date</span><strong>{selectedPayment.date || "Not recorded"}</strong></div>
               <div><span>Amount</span><strong>{selectedPayment.amount}</strong></div>
               <div><span>Method</span><strong>{selectedPayment.method || "Not recorded"}</strong></div>
+              {selectedPayment.transaction_reference && (
+                <div><span>M-Pesa receipt code</span><strong>{selectedPayment.transaction_reference}</strong></div>
+              )}
               <div><span>Status</span><Badge tone={statusTone(selectedPayment.status)}>{selectedPayment.status}</Badge></div>
               <div><span>Description</span><strong>{selectedPayment.description || "Rent payment"}</strong></div>
             </div>
+            {reviewError && <div className="form-error" role="alert"><AlertCircle size={15} /> {reviewError}</div>}
+            {selectedPayment.status === "Pending" && (
+              <div className="modal-actions">
+                <button
+                  type="button"
+                  className="button button-primary"
+                  onClick={() => void confirmPayment()}
+                  disabled={confirmingPayment}
+                >
+                  <CheckCircle2 size={15} />
+                  {confirmingPayment ? "Confirming…" : "Confirm payment received"}
+                </button>
+              </div>
+            )}
           </section>
         </div>
       )}
@@ -3845,7 +3903,7 @@ function TenantPortal({ onSignOut, settingsOpen, onCloseSettings }) {
               <strong>{formatKes(Math.max(0, amountDue - paidThisMonth))}</strong>
               <span>{latestPayment?.payment_date ? `Last payment ${formatDate(latestPayment.payment_date)}` : "No payment recorded for this month"}</span>
             </div>
-            <p className="modal-copy">Contact the property manager to confirm payment instructions.</p>
+            <p className="modal-copy">Pay with the Pochi details below, then submit your M-Pesa receipt for verification.</p>
             <div className="tenant-breakdown">
               <div>
                 <span>Monthly rent</span>
@@ -3901,6 +3959,11 @@ function TenantPortal({ onSignOut, settingsOpen, onCloseSettings }) {
             </div>
           </div>
         </div>
+        <PayOnlineBox
+          tenantId={tenant.id}
+          totalDue={Math.max(0, amountDue - paidThisMonth)}
+          onPaymentSuccess={refreshRecords}
+        />
         <RecordsCalendar
           records={tenantPayments.map((payment) => ({
             ...payment,
@@ -4710,3 +4773,119 @@ const root = hot?.data.root ?? createRoot(document.getElementById("root"));
 root.render(<App />);
 
 if (hot) hot.dispose((data) => (data.root = root));
+
+
+export function PayOnlineBox({ tenantId, totalDue, onPaymentSuccess }) {
+  const [amount, setAmount] = useState(String(totalDue));
+  const [receiptCode, setReceiptCode] = useState("");
+  const [loading, setLoading] = useState(false);
+  const [message, setMessage] = useState(null);
+
+  useEffect(() => {
+    setAmount(String(totalDue));
+  }, [totalDue]);
+
+  const submitPayment = async (event) => {
+    event.preventDefault();
+    setLoading(true);
+    setMessage(null);
+
+    try {
+      const { data: { session }, error: sessionError } =
+        await supabase.auth.getSession();
+      if (sessionError) throw sessionError;
+      if (!session?.access_token) {
+        throw new Error("Your session has expired. Sign in again to submit a payment.");
+      }
+      await apiRequest(
+        "/api/tenant-payments",
+        {
+          tenantId,
+          amount: Number(amount),
+          rentMonth: `${new Date().toISOString().slice(0, 7)}-01`,
+          transactionReference: receiptCode,
+        },
+        session.access_token,
+      );
+      await onPaymentSuccess();
+      setMessage({
+        type: "success",
+        text: "Payment receipt submitted. It is pending manager verification and will appear in your payment history.",
+      });
+      setReceiptCode("");
+    } catch (error) {
+      setMessage({
+        type: "error",
+        text: error.message || "Could not submit the payment receipt.",
+      });
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  return (
+    <section className="panel tenant-payment-panel">
+      <div className="panel-header">
+        <div>
+          <h2>Pay rent with Pochi la Biashara</h2>
+          <p>Pay using M-Pesa, then submit the receipt code for your manager to verify.</p>
+        </div>
+        <Wallet size={19} color="#5d8794" />
+      </div>
+      <div className="tenant-payment-recipient">
+        <div><span>Business name</span><strong>Peter Musalia</strong></div>
+        <div><span>Pochi number</span><strong>+254 722 841 867</strong></div>
+      </div>
+      <p className="modal-copy">
+        In M-Pesa, choose Pochi la Biashara and send your payment to this number.
+        After paying, enter the amount and M-Pesa receipt code below. This does
+        not initiate a phone prompt; the payment is recorded as pending until
+        your manager verifies it.
+      </p>
+      <form className="tenant-payment-form" onSubmit={submitPayment}>
+        <div className="form-two">
+          <label>
+            Amount paid (KSh)
+            <input
+              required
+              type="number"
+              min="0.01"
+              max="9999999999.99"
+              step="0.01"
+              value={amount}
+              onChange={(event) => setAmount(event.target.value)}
+            />
+          </label>
+          <label>
+            M-Pesa receipt code
+            <input
+              required
+              minLength={6}
+              maxLength={20}
+              autoCapitalize="characters"
+              value={receiptCode}
+              onChange={(event) => setReceiptCode(event.target.value.toUpperCase())}
+              placeholder="e.g. QX12345678"
+            />
+          </label>
+        </div>
+        {message && (
+          <div
+            className={message.type === "error" ? "form-error" : "form-notice"}
+            role={message.type === "error" ? "alert" : "status"}
+          >
+            {message.text}
+          </div>
+        )}
+        <button
+          className="button button-primary"
+          type="submit"
+          disabled={loading || Number(amount) <= 0}
+        >
+          <CreditCard size={15} />
+          {loading ? "Submitting receipt…" : "I’ve paid — submit receipt"}
+        </button>
+      </form>
+    </section>
+  );
+}
