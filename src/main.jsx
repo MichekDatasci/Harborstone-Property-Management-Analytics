@@ -660,72 +660,15 @@ async function apiRequest(path, body, accessToken) {
   if (!response.ok) throw new Error(result.error || response.statusText);
   return result;
 }
-function RentCheckoutButton({ amountCents, email, tenantId, propertyId }) {
-  const [status, setStatus] = useState("");
-  const startCheckout = async () => {
-    setStatus("Preparing secure checkout…");
-    try {
-      const result = await apiRequest("/api/create-checkout-session", {
-        amountCents,
-        email,
-        tenantId,
-        propertyId,
-        description: "Residential rent payment",
-        currency: "kes",
-      });
-      if (result.checkoutUrl) window.location.href = result.checkoutUrl;
-      else setStatus(result.message || "Checkout is not configured.");
-    } catch (error) {
-      setStatus(error.message || "Could not start checkout.");
-    }
-  };
-  return (
-    <div className="checkout-action">
-      <button className="button button-primary" onClick={startCheckout}>
-        <CreditCard size={15} /> Pay online
-      </button>
-      {status && <span className="action-status">{status}</span>}
-    </div>
-  );
-}
-function PaymentMethodButton({
-  method,
-  amountCents,
-  email,
-  tenantId,
-  propertyId,
-}) {
-  const [status, setStatus] = useState("");
-  if (method === "Stripe Checkout")
-    return (
-      <RentCheckoutButton
-        amountCents={amountCents}
-        email={email}
-        tenantId={tenantId}
-        propertyId={propertyId}
-      />
-    );
-  const instructions = {
-    "M-Pesa": "Send via M-Pesa to the manager line.",
-    "Pochi la Biashara":
-      "Send via Pochi la Biashara to the registered business number.",
-    "Bank transfer": "Use the property manager bank details.",
-    Cash: "Record the cash payment with the manager.",
-  };
-  return (
-    <div className="checkout-action">
-      <button
-        className="button button-primary"
-        onClick={() => setStatus(`${method} selected. ${instructions[method]}`)}
-      >
-        <Wallet size={15} /> Use {method}
-      </button>
-      {status && <span className="action-status">{status}</span>}
-    </div>
-  );
+async function authToken() {
+  const {
+    data: { session },
+  } = await supabase.auth.getSession();
+  if (!session?.access_token) throw new Error("Your session has expired. Sign in again.");
+  return session.access_token;
 }
 async function sendTenantNotification(payload) {
-  return apiRequest("/api/send-notification", payload);
+  return apiRequest("/api/send-notification", payload, await authToken());
 }
 
 function Icon({ name, ...props }) {
@@ -2486,6 +2429,10 @@ function Payments() {
       if (!data) {
         throw new Error("This payment is no longer pending. Refresh the payment register.");
       }
+      // Best effort: email the tenant a receipt for the confirmed payment.
+      void authToken()
+        .then((token) => apiRequest("/api/payments/receipt", { paymentId: selectedPayment.id }, token))
+        .catch(() => {});
       setSelectedPayment((payment) => ({
         ...payment,
         status: "Paid",

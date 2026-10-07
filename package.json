@@ -10,6 +10,7 @@
     "api": "node server/index.js",
     "dev:all": "concurrently -k \"npm run dev\" \"npm run api\"",
     "check:api": "node --check server/index.js",
+    "test": "node --test server/test/utils.test.js",
     "start": "node server/index.js"
   },
   "dependencies": {

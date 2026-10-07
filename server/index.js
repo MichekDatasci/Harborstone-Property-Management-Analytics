@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import { createClient } from "@supabase/supabase-js";
 import Stripe from "stripe";
 import { Resend } from "resend";
+import { normalizeKenyanPhone, kes, escapeHtml, settledStatus } from "./utils.js";
 
 const PORT = Number(process.env.PORT || process.env.API_PORT || 8787);
 const HOST = process.env.API_HOST || "0.0.0.0";
@@ -83,13 +84,6 @@ const mpesa = {
 const mpesaConfigured = Boolean(
   mpesa.key && mpesa.secret && mpesa.shortcode && mpesa.passkey && mpesa.callbackSecret && mpesa.callbackBase,
 );
-function normalizeKenyanPhone(value) {
-  const digits = String(value || "").replace(/\D/g, "");
-  if (/^0[17]\d{8}$/.test(digits)) return `254${digits.slice(1)}`;
-  if (/^254[17]\d{8}$/.test(digits)) return digits;
-  if (/^[17]\d{8}$/.test(digits)) return `254${digits}`;
-  return "";
-}
 async function mpesaToken() {
   const response = await fetch(
     `${mpesa.baseUrl}/oauth/v1/generate?grant_type=client_credentials`,
@@ -167,9 +161,37 @@ async function getSignedInUser(req) {
   return error ? null : data.user;
 }
 
+const SECURITY_HEADERS = {
+  "X-Content-Type-Options": "nosniff",
+  "X-Frame-Options": "DENY",
+  "Referrer-Policy": "strict-origin-when-cross-origin",
+  "Strict-Transport-Security": "max-age=15552000; includeSubDomains",
+};
+// Small in-memory limiter: enough to blunt abuse on a single instance.
+const rateBuckets = new Map();
+function rateLimited(req, bucket, limit, windowMs) {
+  const ip = String(req.headers["x-forwarded-for"] || req.socket.remoteAddress || "")
+    .split(",")[0]
+    .trim();
+  const key = `${bucket}:${ip}`;
+  const now = Date.now();
+  const entry = rateBuckets.get(key);
+  if (!entry || entry.resetAt <= now) {
+    rateBuckets.set(key, { count: 1, resetAt: now + windowMs });
+    return false;
+  }
+  entry.count += 1;
+  return entry.count > limit;
+}
+setInterval(() => {
+  const now = Date.now();
+  for (const [key, entry] of rateBuckets) if (entry.resetAt <= now) rateBuckets.delete(key);
+}, 60 * 1000).unref();
+
 function json(req, res, status, payload) {
   const origin = req.headers.origin?.replace(/\/$/, "");
   res.writeHead(status, {
+    ...SECURITY_HEADERS,
     "Content-Type": "application/json",
     ...(origin && allowedOrigins.has(origin)
       ? { "Access-Control-Allow-Origin": origin, Vary: "Origin" }
@@ -230,6 +252,124 @@ async function sendNotification(payload) {
   return { demo: false, delivered: true, id: result.data?.id || null };
 }
 
+// Emails a receipt to the tenant and a copy to the manager. Never throws:
+// a mail problem must not undo a payment that was already recorded.
+async function sendReceiptEmails(paymentId) {
+  if (!resend || !supabaseAdmin) return;
+  try {
+    const { data: payment, error } = await supabaseAdmin
+      .from("payments")
+      .select("*, tenant:tenants(full_name, email), property:properties(address, house_name)")
+      .eq("id", paymentId)
+      .maybeSingle();
+    if (error || !payment || !["paid", "partial"].includes(payment.status)) return;
+    const { data: managerData } = await supabaseAdmin.auth.admin.getUserById(payment.manager_id);
+    const rows = [
+      ["Receipt no.", payment.transaction_reference || payment.id.slice(0, 8).toUpperCase()],
+      ["Tenant", payment.tenant?.full_name],
+      ["Property", [payment.property?.address, payment.property?.house_name].filter(Boolean).join(" · ")],
+      ["Rent month", String(payment.rent_month).slice(0, 7)],
+      ["Method", payment.method],
+      ["Status", payment.status === "paid" ? "Paid in full" : "Partial payment"],
+      ["Date", payment.payment_date],
+      ["Amount", kes(payment.amount)],
+    ];
+    const table = rows
+      .map(([label, value]) => `<tr><td style="padding:6px 12px 6px 0;color:#728089">${label}</td><td style="padding:6px 0"><strong>${escapeHtml(value)}</strong></td></tr>`)
+      .join("");
+    const html = (greeting) =>
+      `<div style="font-family:Arial,sans-serif;color:#26323b;max-width:560px"><h2>Payment receipt</h2><p>${greeting}</p><table>${table}</table><p style="color:#728089;font-size:12px">Harborstone Property Management</p></div>`;
+    const subject = `Payment receipt · ${kes(payment.amount)}`;
+    const sends = [];
+    if (payment.tenant?.email) {
+      sends.push(resend.emails.send({ from: emailFrom, to: [payment.tenant.email], subject, html: html(`Hello ${escapeHtml(payment.tenant.full_name)}, we have received your payment. Thank you.`) }));
+    }
+    const managerEmail = managerData?.user?.email;
+    if (managerEmail) {
+      sends.push(resend.emails.send({ from: emailFrom, to: [managerEmail], subject: `${subject} from ${payment.tenant?.full_name || "tenant"}`, html: html("A tenant payment was recorded automatically.") }));
+    }
+    await Promise.allSettled(sends);
+  } catch (error) {
+    console.error("[receipt] could not send:", error.message);
+  }
+}
+
+// STK push status query, used to settle payments whose callback never arrived.
+async function queryStkStatus(checkoutRequestId) {
+  const timestamp = new Date().toISOString().replace(/\D/g, "").slice(0, 14);
+  const password = Buffer.from(`${mpesa.shortcode}${mpesa.passkey}${timestamp}`).toString("base64");
+  const response = await fetch(`${mpesa.baseUrl}/mpesa/stkpushquery/v1/query`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${await mpesaToken()}`, "Content-Type": "application/json" },
+    body: JSON.stringify({
+      BusinessShortCode: mpesa.shortcode,
+      Password: password,
+      Timestamp: timestamp,
+      CheckoutRequestID: checkoutRequestId,
+    }),
+  });
+  return response.json().catch(() => ({}));
+}
+
+// Settles pending payments that never got their callback/webhook.
+let reconciling = false;
+async function reconcilePendingPayments() {
+  if (!supabaseAdmin || reconciling) return;
+  reconciling = true;
+  try {
+    const cutoff = new Date(Date.now() - 3 * 60 * 1000).toISOString();
+    const { data: pending, error } = await supabaseAdmin
+      .from("payments")
+      .select("id, amount, checkout_request_id, stripe_session_id")
+      .eq("status", "pending")
+      .lt("created_at", cutoff)
+      .or("checkout_request_id.not.is.null,stripe_session_id.not.is.null")
+      .limit(50);
+    if (error) throw error;
+    for (const payment of pending || []) {
+      try {
+        let patch = null;
+        if (payment.checkout_request_id && mpesaConfigured) {
+          const result = await queryStkStatus(payment.checkout_request_id);
+          if (result.ResultCode === undefined) continue; // still processing
+          patch =
+            String(result.ResultCode) === "0"
+              ? { status: "paid", payment_date: new Date().toISOString().slice(0, 10), description: "M-Pesa payment confirmed by status check" }
+              : { status: "failed", failure_reason: String(result.ResultDesc || "Payment not completed").slice(0, 200) };
+        } else if (payment.stripe_session_id && stripe) {
+          const session = await stripe.checkout.sessions.retrieve(payment.stripe_session_id);
+          if (session.payment_status === "paid") {
+            patch = {
+              status: settledStatus(session.amount_total / 100, payment.amount),
+              amount: session.amount_total / 100,
+              payment_date: new Date().toISOString().slice(0, 10),
+              transaction_reference: String(session.payment_intent || session.id).toUpperCase(),
+              description: "Card payment confirmed by Stripe status check",
+            };
+          } else if (session.status === "expired") {
+            patch = { status: "failed", failure_reason: "Checkout expired" };
+          }
+        }
+        if (!patch) continue;
+        const { data: updated } = await supabaseAdmin
+          .from("payments")
+          .update(patch)
+          .eq("id", payment.id)
+          .eq("status", "pending")
+          .select("id")
+          .maybeSingle();
+        if (updated && patch.status !== "failed") void sendReceiptEmails(payment.id);
+      } catch (itemError) {
+        console.error(`[reconcile] payment ${payment.id}:`, itemError.message);
+      }
+    }
+  } catch (error) {
+    console.error("[reconcile] failed:", error.message);
+  } finally {
+    reconciling = false;
+  }
+}
+
 async function requireManager(req) {
   if (!supabaseAdmin) {
     const error = new Error(
@@ -240,7 +380,7 @@ async function requireManager(req) {
   }
   const token = req.headers.authorization?.match(/^Bearer (.+)$/i)?.[1];
   if (!token) {
-    const error = new Error("Sign in as the property manager to invite tenants.");
+    const error = new Error("Sign in as the property manager to continue.");
     error.status = 401;
     throw error;
   }
@@ -258,7 +398,7 @@ async function requireManager(req) {
     .maybeSingle();
   if (profileError) throw profileError;
   if (profile?.role !== "manager") {
-    const error = new Error("Only a property manager can invite tenant accounts.");
+    const error = new Error("Only a property manager can do this.");
     error.status = 403;
     throw error;
   }
@@ -268,6 +408,15 @@ async function requireManager(req) {
 async function handle(req, res) {
   if (req.method === "OPTIONS") return json(req, res, 204, {});
   const url = new URL(req.url, `http://${req.headers.host || "localhost"}`);
+  if (url.pathname.startsWith("/api/") && !url.pathname.startsWith("/api/mpesa/callback/") && url.pathname !== "/api/stripe-webhook") {
+    const paymentStart = url.pathname.startsWith("/api/tenant-payments");
+    if (
+      rateLimited(req, "api", 120, 60 * 1000) ||
+      (paymentStart && rateLimited(req, "pay", 10, 60 * 1000))
+    ) {
+      return apiError(req, res, 429, "Too many requests. Please wait a minute and try again.");
+    }
+  }
   if (req.method === "GET" && url.pathname === "/api/health")
     return json(req, res, 200, {
       ok: true,
@@ -444,7 +593,7 @@ async function handle(req, res) {
         const { error: updateError } = await supabaseAdmin
           .from("payments")
           .update({
-            status: paid >= Number(payment.amount) ? "paid" : "partial",
+            status: settledStatus(paid, payment.amount),
             amount: Number.isFinite(paid) && paid > 0 ? paid : payment.amount,
             payment_date: new Date().toISOString().slice(0, 10),
             transaction_reference: items.MpesaReceiptNumber || null,
@@ -452,6 +601,7 @@ async function handle(req, res) {
           })
           .eq("id", payment.id);
         if (updateError) throw updateError;
+        void sendReceiptEmails(payment.id);
       } else {
         await supabaseAdmin
           .from("payments")
@@ -602,62 +752,37 @@ async function handle(req, res) {
       );
     }
   }
-  if (
-    req.method === "POST" &&
-    url.pathname === "/api/create-checkout-session"
-  ) {
-    try {
-      const body = JSON.parse((await readBody(req)) || "{}");
-      if (!stripe)
-        return json(req, res, 200, {
-          demo: true,
-          checkoutUrl: null,
-          message:
-            "Demo checkout ready. Set STRIPE_SECRET_KEY to create a real Stripe Checkout session.",
-        });
-      const amount = Math.round(Number(body.amountCents));
-      if (!Number.isFinite(amount) || amount < 50)
-        return apiError(req, res, 400, "amountCents must be at least 50.");
-      const session = await stripe.checkout.sessions.create({
-        mode: "payment",
-        line_items: [
-          {
-            price_data: {
-              currency: body.currency || "kes",
-              product_data: {
-                name: body.description || "Residential rent payment",
-              },
-              unit_amount: amount,
-            },
-            quantity: 1,
-          },
-        ],
-        success_url: `${APP_URL}/?payment=success`,
-        cancel_url: `${APP_URL}/?payment=cancelled`,
-        customer_email: body.email || undefined,
-        metadata: {
-          tenantId: body.tenantId || "",
-          propertyId: body.propertyId || "",
-          paymentType: body.paymentType || "rent",
-        },
-      });
-      return json(req, res, 200, {
-        demo: false,
-        checkoutUrl: session.url,
-        sessionId: session.id,
-      });
-    } catch (error) {
-      return apiError(req, res, 400, error.message);
-    }
-  }
   if (req.method === "POST" && url.pathname === "/api/send-notification") {
     try {
+      await requireManager(req);
       const result = await sendNotification(
         JSON.parse((await readBody(req)) || "{}"),
       );
       return json(req, res, 200, result);
     } catch (error) {
-      return apiError(req, res, 400, error.message);
+      return apiError(req, res, error.status || 400, error.message);
+    }
+  }
+  if (req.method === "POST" && url.pathname === "/api/payments/receipt") {
+    try {
+      const manager = await requireManager(req);
+      const body = JSON.parse((await readBody(req)) || "{}");
+      if (typeof body.paymentId !== "string" || !body.paymentId) {
+        return apiError(req, res, 400, "A payment is required.");
+      }
+      const { data: payment, error } = await supabaseAdmin
+        .from("payments")
+        .select("id, manager_id")
+        .eq("id", body.paymentId)
+        .maybeSingle();
+      if (error) throw error;
+      if (!payment || payment.manager_id !== manager.id) {
+        return apiError(req, res, 404, "Payment not found.");
+      }
+      await sendReceiptEmails(payment.id);
+      return json(req, res, 200, { sent: Boolean(resend) });
+    } catch (error) {
+      return apiError(req, res, error.status || 400, error.message);
     }
   }
   if (req.method === "POST" && url.pathname === "/api/stripe-webhook") {
@@ -727,10 +852,7 @@ async function handle(req, res) {
             .update(
               paidNow
                 ? {
-                    status:
-                      session.amount_total / 100 >= Number(payment.amount)
-                        ? "paid"
-                        : "partial",
+                    status: settledStatus(session.amount_total / 100, payment.amount),
                     amount: session.amount_total / 100,
                     payment_date: new Date().toISOString().slice(0, 10),
                     transaction_reference: String(
@@ -748,6 +870,7 @@ async function handle(req, res) {
             )
             .eq("id", payment.id);
           if (updateError) throw updateError;
+          if (paidNow) void sendReceiptEmails(payment.id);
         }
       } catch (error) {
         // Non-2xx makes Stripe retry, so a transient database error is not lost.
@@ -775,6 +898,7 @@ async function serveStatic(req, res, pathname) {
   }
   const ext = path.extname(filePath).toLowerCase();
   res.writeHead(200, {
+    ...SECURITY_HEADERS,
     "Content-Type": MIME_TYPES[ext] || "application/octet-stream",
     "Cache-Control": filePath.includes(`${path.sep}assets${path.sep}`)
       ? "public, max-age=31536000, immutable"
@@ -807,6 +931,8 @@ http
   })
   .listen(PORT, HOST, () => {
     console.log(`Harborstone API listening on http://${HOST}:${PORT}`);
+    setInterval(reconcilePendingPayments, 5 * 60 * 1000);
+    setTimeout(reconcilePendingPayments, 30 * 1000);
     if (schedulerEnabled) {
       runDueNotificationCheck();
       setInterval(runDueNotificationCheck, 24 * 60 * 60 * 1000);
