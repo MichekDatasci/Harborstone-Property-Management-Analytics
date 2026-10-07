@@ -4187,7 +4187,11 @@ function App() {
             "complete_google_sign_in",
             { requested_role: requestedRole },
           );
-          if (roleError) throw roleError;
+          if (roleError) {
+            console.warn("Google role setup failed:", roleError.message);
+          }
+        } catch (roleSetupError) {
+          console.warn("Google role setup failed:", roleSetupError);
         } finally {
           sessionStorage.removeItem("harborstone-google-role");
         }
