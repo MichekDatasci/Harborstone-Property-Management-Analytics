@@ -303,6 +303,9 @@ async function handle(req, res) {
       }
       const tenant = await findPayingTenant(user);
       if (!tenant) return apiError(req, res, 403, NOT_LINKED_MESSAGE);
+      if (!tenant.property_id) {
+        return apiError(req, res, 403, "You have not been assigned a house yet. Ask your property manager to assign you before paying.");
+      }
 
       const session = await stripe.checkout.sessions.create({
         mode: "payment",
@@ -368,24 +371,43 @@ async function handle(req, res) {
       const tenant = await findPayingTenant(user);
       if (!tenant) return apiError(req, res, 403, NOT_LINKED_MESSAGE);
 
-      const checkoutRequestId = await sendStkPush({
-        phone,
-        amount,
-        reference: tenant.id.replace(/-/g, ""),
-      });
-      const { error: insertError } = await supabaseAdmin.from("payments").insert({
-        manager_id: tenant.manager_id,
-        tenant_id: tenant.id,
-        property_id: tenant.property_id,
-        rent_month: rentMonth,
-        payment_date: null,
-        amount: Math.round(amount * 100) / 100,
-        method: "M-Pesa",
-        status: "pending",
-        description: "M-Pesa STK push; awaiting customer PIN",
-        checkout_request_id: checkoutRequestId,
-      });
+      if (!tenant.property_id) {
+        return apiError(req, res, 403, "You have not been assigned a house yet. Ask your property manager to assign you before paying.");
+      }
+      // Record the pending payment first so the M-Pesa callback can never
+      // arrive before the row exists.
+      const { data: pending, error: insertError } = await supabaseAdmin
+        .from("payments")
+        .insert({
+          manager_id: tenant.manager_id,
+          tenant_id: tenant.id,
+          property_id: tenant.property_id,
+          rent_month: rentMonth,
+          payment_date: null,
+          amount: Math.round(amount * 100) / 100,
+          method: "M-Pesa",
+          status: "pending",
+          description: "M-Pesa STK push; awaiting customer PIN",
+        })
+        .select("id")
+        .single();
       if (insertError) throw insertError;
+      let checkoutRequestId;
+      try {
+        checkoutRequestId = await sendStkPush({
+          phone,
+          amount,
+          reference: tenant.id.replace(/-/g, ""),
+        });
+      } catch (stkError) {
+        await supabaseAdmin.from("payments").delete().eq("id", pending.id);
+        throw stkError;
+      }
+      const { error: linkError } = await supabaseAdmin
+        .from("payments")
+        .update({ checkout_request_id: checkoutRequestId })
+        .eq("id", pending.id);
+      if (linkError) throw linkError;
       return json(req, res, 201, {
         checkoutRequestId,
         message: "Check your phone and enter your M-Pesa PIN.",
@@ -663,12 +685,39 @@ async function handle(req, res) {
     ) {
       try {
         const session = event.data.object;
-        const { data: payment, error: findError } = await supabaseAdmin
+        const { data: existing, error: findError } = await supabaseAdmin
           .from("payments")
           .select("id, amount, status")
           .eq("stripe_session_id", session.id)
           .maybeSingle();
         if (findError) throw findError;
+        let payment = existing;
+        if (!payment && event.type === "checkout.session.completed" && session.payment_status === "paid" && session.metadata?.tenantId) {
+          // The webhook beat the row that records the checkout; create it now.
+          const { data: tenantRow } = await supabaseAdmin
+            .from("tenants")
+            .select("id, manager_id, property_id")
+            .eq("id", session.metadata.tenantId)
+            .maybeSingle();
+          if (tenantRow?.property_id) {
+            const { data: created, error: createError } = await supabaseAdmin
+              .from("payments")
+              .insert({
+                manager_id: tenantRow.manager_id,
+                tenant_id: tenantRow.id,
+                property_id: tenantRow.property_id,
+                rent_month: `${new Date().toISOString().slice(0, 7)}-01`,
+                amount: session.amount_total / 100,
+                method: "Stripe Checkout",
+                status: "pending",
+                stripe_session_id: session.id,
+              })
+              .select("id, amount, status")
+              .single();
+            if (createError && createError.code !== "23505") throw createError;
+            payment = created || null;
+          }
+        }
         if (payment?.status === "pending") {
           const paidNow =
             event.type === "checkout.session.completed" &&

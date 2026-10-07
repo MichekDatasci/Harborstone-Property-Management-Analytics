@@ -4501,6 +4501,31 @@ function App() {
     }
   };
 
+  // Keep payments live: M-Pesa and card confirmations arrive from the server
+  // after the tenant has left the page, so refresh quietly while the tab is open.
+  useEffect(() => {
+    if (!user || !profile) return undefined;
+    let stopped = false;
+    const quietRefresh = async () => {
+      if (document.visibilityState !== "visible") return;
+      const requestId = ++workspaceRequestId.current;
+      try {
+        const next = await loadWorkspace(supabase, profile, user.id);
+        if (!stopped && requestId === workspaceRequestId.current) setWorkspace(next);
+      } catch {
+        /* keep showing the last good data */
+      }
+    };
+    const timer = window.setInterval(quietRefresh, 20000);
+    document.addEventListener("visibilitychange", quietRefresh);
+    if (new URLSearchParams(window.location.search).has("payment")) void quietRefresh();
+    return () => {
+      stopped = true;
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", quietRefresh);
+    };
+  }, [user?.id, profile?.id, profile?.role]);
+
   const registerProperty = (property) => {
     setWorkspace((currentWorkspace) => {
       if (!currentWorkspace) return currentWorkspace;
