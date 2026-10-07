@@ -1058,8 +1058,37 @@ function Dashboard({ setPage, onAdd }) {
       setRequestBusy("");
     }
   };
+  const [addingRequest, setAddingRequest] = useState(false);
+  const [newRequest, setNewRequest] = useState({ tenantId: "", message: "" });
+  const assignedTenants = tenantRows.filter((tenant) => tenant.property_id);
+  const addRequest = async (event) => {
+    event.preventDefault();
+    const tenant = assignedTenants.find((row) => sameId(row.id, newRequest.tenantId));
+    if (!tenant || !newRequest.message.trim()) {
+      setRequestError("Choose a tenant and describe the request.");
+      return;
+    }
+    setRequestBusy("new");
+    setRequestError("");
+    try {
+      const { error } = await supabase.from("maintenance_requests").insert({
+        manager_id: profile.id,
+        tenant_id: tenant.id,
+        property_id: tenant.property_id,
+        message: newRequest.message.trim().slice(0, 500),
+      });
+      if (error) throw error;
+      await reloadWorkspace();
+      setNewRequest({ tenantId: "", message: "" });
+      setAddingRequest(false);
+    } catch (error) {
+      setRequestError(error.message || "Could not add this request.");
+    } finally {
+      setRequestBusy("");
+    }
+  };
   const deleteRequest = async (request) => {
-    if (!window.confirm("Delete this maintenance request? It will also disappear for the tenant.")) return;
+    if (!window.confirm("Remove this maintenance request? It will also disappear for the tenant.")) return;
     setRequestBusy(request.id);
     setRequestError("");
     try {
@@ -1069,7 +1098,7 @@ function Dashboard({ setPage, onAdd }) {
         .eq("id", request.id)
         .select("id");
       if (error) throw error;
-      if (!data?.length) throw new Error("This request could not be deleted. Only finished requests can be removed.");
+      if (!data?.length) throw new Error("This request could not be removed.");
       await reloadWorkspace();
     } catch (error) {
       setRequestError(error.message || "Could not delete this request.");
@@ -1410,6 +1439,47 @@ function Dashboard({ setPage, onAdd }) {
                   <X size={18} />
                 </button>
               </div>
+              {addingRequest ? (
+                <form className="request-add-form" onSubmit={addRequest}>
+                  <select
+                    value={newRequest.tenantId}
+                    onChange={(event) => setNewRequest({ ...newRequest, tenantId: event.target.value })}
+                    required
+                  >
+                    <option value="">Select tenant…</option>
+                    {assignedTenants.map((tenant) => (
+                      <option key={tenant.id} value={tenant.id}>
+                        {tenant.name} · {tenant.property}
+                      </option>
+                    ))}
+                  </select>
+                  <textarea
+                    value={newRequest.message}
+                    maxLength={500}
+                    rows={3}
+                    placeholder="Describe the issue (e.g. leaking tap in kitchen)"
+                    onChange={(event) => setNewRequest({ ...newRequest, message: event.target.value })}
+                    required
+                  />
+                  <div className="request-actions">
+                    <button type="button" className="filter-button" onClick={() => setAddingRequest(false)}>
+                      Cancel
+                    </button>
+                    <button type="submit" className="button button-primary" disabled={requestBusy === "new"}>
+                      <Plus size={15} /> {requestBusy === "new" ? "Adding…" : "Add request"}
+                    </button>
+                  </div>
+                </form>
+              ) : (
+                <button
+                  type="button"
+                  className="button button-primary request-add-button"
+                  onClick={() => setAddingRequest(true)}
+                  disabled={assignedTenants.length === 0}
+                >
+                  <Plus size={15} /> Add request
+                </button>
+              )}
               {maintenanceRequests.length ? (
                 <div className="expense-list">
                   {maintenanceRequests.map((request) => (
@@ -1436,11 +1506,9 @@ function Dashboard({ setPage, onAdd }) {
                             <CheckCircle2 size={14} /> Mark fulfilled
                           </button>
                         )}
-                        {["resolved", "cancelled"].includes(request.status) && (
-                          <button type="button" className="filter-button danger" disabled={requestBusy === request.id} onClick={() => void deleteRequest(request)}>
-                            <Trash2 size={14} /> Delete
-                          </button>
-                        )}
+                        <button type="button" className="filter-button danger" disabled={requestBusy === request.id} onClick={() => void deleteRequest(request)}>
+                          <Trash2 size={14} /> Remove
+                        </button>
                       </div>
                     </div>
                   ))}
