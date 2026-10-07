@@ -5443,3 +5443,130 @@ video {
   outline: 2px solid var(--blue);
   outline-offset: 2px;
 }
+
+/* --------------------------------------------------------------------------
+   Login page — colourful, photo-backed
+   -------------------------------------------------------------------------- */
+.login-shell {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 18px;
+  background:
+    linear-gradient(135deg, rgba(18, 52, 71, 0.92) 0%, rgba(22, 143, 135, 0.82) 55%, rgba(36, 127, 166, 0.88) 100%),
+    url("./estateflow-property-01.jpg") center / cover no-repeat;
+}
+.login-shell::before,
+.login-shell::after {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  border-radius: 50%;
+  filter: blur(60px);
+  pointer-events: none;
+}
+.login-shell::before {
+  top: -120px;
+  right: -80px;
+  width: 380px;
+  height: 380px;
+  background: rgba(255, 196, 87, 0.45);
+}
+.login-shell::after {
+  bottom: -140px;
+  left: -100px;
+  width: 420px;
+  height: 420px;
+  background: rgba(110, 231, 214, 0.35);
+}
+.login-shell .login-brand {
+  color: #fff;
+  text-shadow: 0 1px 8px rgba(0, 0, 0, 0.25);
+}
+.login-shell .login-card {
+  position: relative;
+  border: 1px solid rgba(255, 255, 255, 0.6);
+  border-radius: 20px;
+  background: rgba(255, 255, 255, 0.96);
+  box-shadow: 0 30px 70px rgba(8, 28, 40, 0.35);
+  backdrop-filter: blur(10px);
+  overflow: hidden;
+}
+.login-shell .login-card::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 auto 0;
+  height: 5px;
+  background: linear-gradient(90deg, #247fa6, #168f87, #f2b84b, #c05252);
+}
+.login-shell .login-intro h1 {
+  background: linear-gradient(90deg, #123447, #168f87);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+.login-shell .role-toggle {
+  background: #eaf3f6;
+  border-color: #d3e4ea;
+}
+.login-shell .role-toggle button.active {
+  color: #fff;
+  background: linear-gradient(135deg, #247fa6, #168f87);
+  border-color: transparent;
+  box-shadow: 0 6px 14px rgba(22, 143, 135, 0.35);
+}
+.login-shell .login-card input:focus {
+  border-color: #168f87;
+  box-shadow: 0 0 0 3px rgba(22, 143, 135, 0.18);
+}
+.login-shell .button-primary {
+  background: linear-gradient(135deg, #247fa6, #168f87);
+  border-color: transparent;
+  box-shadow: 0 10px 22px rgba(22, 143, 135, 0.35);
+  transition: transform 0.15s, box-shadow 0.15s;
+}
+.login-shell .button-primary:hover:not(:disabled) {
+  transform: translateY(-1px);
+  box-shadow: 0 14px 26px rgba(22, 143, 135, 0.45);
+}
+.login-shell .auth-mode-toggle,
+.login-shell .link-button {
+  color: #168f87;
+}
+.login-highlights {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  max-width: 560px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.login-highlights li {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 13px;
+  color: #fff;
+  font-size: 12.5px;
+  font-weight: 600;
+  background: rgba(255, 255, 255, 0.16);
+  border: 1px solid rgba(255, 255, 255, 0.3);
+  border-radius: 999px;
+  backdrop-filter: blur(6px);
+}
+.login-shell .login-footer {
+  position: static;
+  color: rgba(255, 255, 255, 0.8);
+}
+@media (max-width: 600px) {
+  .login-shell .login-brand {
+    position: static;
+    margin-bottom: 4px;
+  }
+}

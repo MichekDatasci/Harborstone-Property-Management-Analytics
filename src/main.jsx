@@ -3783,6 +3783,12 @@ function Login({ onLogin, onSignUp, onGoogleLogin, onResetPassword }) {
               : "New to Harborstone? Create an account"}
         </button>
       </div>
+      <ul className="login-highlights" aria-label="What you can do">
+        <li><CreditCard size={14} /> M-Pesa &amp; card payments</li>
+        <li><ReceiptText size={14} /> Instant receipts</li>
+        <li><BarChart3 size={14} /> Live rent analytics</li>
+        <li><ShieldCheck size={14} /> Secure tenant portal</li>
+      </ul>
       <div className="login-footer">
         Harborstone Property Management · Internal system
       </div>
