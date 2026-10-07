@@ -707,9 +707,13 @@ function statusTone(status) {
         : "neutral";
 }
 
-function Stat({ label, value, detail, icon, tone = "blue" }) {
+function Stat({ label, value, detail, icon, tone = "blue", onClick }) {
+  const Wrapper = onClick ? "button" : "div";
   return (
-    <div className="stat-block">
+    <Wrapper
+      className={`stat-block${onClick ? " stat-clickable" : ""}`}
+      {...(onClick ? { type: "button", onClick, "aria-label": `${label}: ${value}. Open details` } : {})}
+    >
       <div className={`stat-icon ${tone}`}>
         <Icon name={icon} size={18} />
       </div>
@@ -718,7 +722,7 @@ function Stat({ label, value, detail, icon, tone = "blue" }) {
         <div className="stat-value">{value}</div>
         <div className="stat-detail">{detail}</div>
       </div>
-    </div>
+    </Wrapper>
   );
 }
 
@@ -1146,6 +1150,7 @@ function Dashboard({ setPage, onAdd }) {
             detail={`${occupiedProperties.length} occupied · ${vacantCount} vacant`}
             icon="home"
             tone="blue"
+            onClick={() => setPage("properties")}
           />
           <Stat
             label="Expected rent"
@@ -1153,6 +1158,7 @@ function Dashboard({ setPage, onAdd }) {
             detail={`For ${period}`}
             icon="wallet"
             tone="green"
+            onClick={() => setPage("payments")}
           />
           <Stat
             label="Collected so far"
@@ -1160,6 +1166,7 @@ function Dashboard({ setPage, onAdd }) {
             detail={`${collectionRate.toFixed(1)}% of expected rent`}
             icon="check"
             tone="teal"
+            onClick={() => setPage("payments")}
           />
           <Stat
             label="Outstanding"
@@ -1167,6 +1174,7 @@ function Dashboard({ setPage, onAdd }) {
             detail={`${attentionPayments.length} payments need attention`}
             icon="alert"
             tone="amber"
+            onClick={() => setPage("payments")}
           />
         </section>
         <section className="main-grid dashboard-grid">
