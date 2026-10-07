@@ -35,3 +35,19 @@ services:
         sync: false
       - key: ENABLE_NOTIFICATION_SCHEDULER
         value: "false"
+      # Public address of this service (used for Stripe redirects and M-Pesa callbacks)
+      - key: APP_URL
+        sync: false
+      # M-Pesa Daraja STK push
+      - key: MPESA_CONSUMER_KEY
+        sync: false
+      - key: MPESA_CONSUMER_SECRET
+        sync: false
+      - key: MPESA_SHORTCODE
+        sync: false
+      - key: MPESA_PASSKEY
+        sync: false
+      - key: MPESA_CALLBACK_SECRET
+        generateValue: true
+      - key: MPESA_ENV
+        value: sandbox

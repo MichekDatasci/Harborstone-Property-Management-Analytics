@@ -67,6 +67,75 @@ try {
   );
 }
 
+const mpesa = {
+  key: process.env.MPESA_CONSUMER_KEY,
+  secret: process.env.MPESA_CONSUMER_SECRET,
+  shortcode: process.env.MPESA_SHORTCODE,
+  passkey: process.env.MPESA_PASSKEY,
+  callbackSecret: process.env.MPESA_CALLBACK_SECRET,
+  callbackBase: (process.env.MPESA_CALLBACK_URL || process.env.APP_URL || "").replace(/\/$/, ""),
+  type: process.env.MPESA_TRANSACTION_TYPE || "CustomerPayBillOnline",
+  baseUrl:
+    process.env.MPESA_ENV === "production"
+      ? "https://api.safaricom.co.ke"
+      : "https://sandbox.safaricom.co.ke",
+};
+const mpesaConfigured = Boolean(
+  mpesa.key && mpesa.secret && mpesa.shortcode && mpesa.passkey && mpesa.callbackSecret && mpesa.callbackBase,
+);
+function normalizeKenyanPhone(value) {
+  const digits = String(value || "").replace(/\D/g, "");
+  if (/^0[17]\d{8}$/.test(digits)) return `254${digits.slice(1)}`;
+  if (/^254[17]\d{8}$/.test(digits)) return digits;
+  if (/^[17]\d{8}$/.test(digits)) return `254${digits}`;
+  return "";
+}
+async function mpesaToken() {
+  const response = await fetch(
+    `${mpesa.baseUrl}/oauth/v1/generate?grant_type=client_credentials`,
+    { headers: { Authorization: `Basic ${Buffer.from(`${mpesa.key}:${mpesa.secret}`).toString("base64")}` } },
+  );
+  if (!response.ok) throw new Error("Could not authenticate with M-Pesa.");
+  return (await response.json()).access_token;
+}
+async function sendStkPush({ phone, amount, reference }) {
+  const timestamp = new Date().toISOString().replace(/\D/g, "").slice(0, 14);
+  const password = Buffer.from(`${mpesa.shortcode}${mpesa.passkey}${timestamp}`).toString("base64");
+  const response = await fetch(`${mpesa.baseUrl}/mpesa/stkpush/v1/processrequest`, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${await mpesaToken()}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({
+      BusinessShortCode: mpesa.shortcode,
+      Password: password,
+      Timestamp: timestamp,
+      TransactionType: mpesa.type,
+      Amount: Math.ceil(amount),
+      PartyA: phone,
+      PartyB: mpesa.shortcode,
+      PhoneNumber: phone,
+      CallBackURL: `${mpesa.callbackBase}/api/mpesa/callback/${mpesa.callbackSecret}`,
+      AccountReference: reference.slice(0, 12),
+      TransactionDesc: "Rent payment",
+    }),
+  });
+  const result = await response.json().catch(() => ({}));
+  if (!response.ok || result.ResponseCode !== "0") {
+    throw new Error(result.errorMessage || result.ResponseDescription || "M-Pesa rejected the payment request.");
+  }
+  return result.CheckoutRequestID;
+}
+async function getSignedInUser(req) {
+  const token = req.headers.authorization?.startsWith("Bearer ")
+    ? req.headers.authorization.slice(7)
+    : "";
+  if (!token) return null;
+  const { data, error } = await supabaseAdmin.auth.getUser(token);
+  return error ? null : data.user;
+}
+
 function json(req, res, status, payload) {
   const origin = req.headers.origin?.replace(/\/$/, "");
   res.writeHead(status, {
@@ -175,7 +244,184 @@ async function handle(req, res) {
       resendConfigured: Boolean(resend),
       schedulerEnabled,
       supabaseConfigured: Boolean(supabaseAdmin),
+      mpesaConfigured,
     });
+  if (req.method === "POST" && url.pathname === "/api/tenant-payments/stripe") {
+    try {
+      if (!supabaseAdmin) {
+        return apiError(req, res, 503, "Supabase server configuration is missing.");
+      }
+      if (!stripe || !process.env.STRIPE_WEBHOOK_SECRET) {
+        return apiError(req, res, 503, "Card payments are not configured. Set STRIPE_SECRET_KEY and STRIPE_WEBHOOK_SECRET.");
+      }
+      const user = await getSignedInUser(req);
+      if (!user) return apiError(req, res, 401, "Your session is invalid or expired. Sign in again.");
+      let body;
+      try {
+        body = JSON.parse((await readBody(req)) || "{}");
+      } catch {
+        return apiError(req, res, 400, "Request body must be valid JSON.");
+      }
+      const amount = Number(body.amount);
+      if (!Number.isFinite(amount) || amount < 1 || amount > 1000000) {
+        return apiError(req, res, 400, "Enter a payment amount between KSh 1 and 1,000,000.");
+      }
+      const rentMonth = typeof body.rentMonth === "string" ? body.rentMonth : "";
+      if (!/^\d{4}-(0[1-9]|1[0-2])-01$/.test(rentMonth)) {
+        return apiError(req, res, 400, "A valid rent month is required.");
+      }
+      const { data: tenant, error: tenantError } = await supabaseAdmin
+        .from("tenants")
+        .select("id, manager_id, property_id, email")
+        .eq("id", typeof body.tenantId === "string" ? body.tenantId : "")
+        .eq("auth_user_id", user.id)
+        .maybeSingle();
+      if (tenantError) throw tenantError;
+      if (!tenant) return apiError(req, res, 403, "This tenant account is not linked to that rental record.");
+
+      const session = await stripe.checkout.sessions.create({
+        mode: "payment",
+        line_items: [
+          {
+            price_data: {
+              currency: "kes",
+              product_data: { name: "Residential rent payment" },
+              unit_amount: Math.round(amount * 100),
+            },
+            quantity: 1,
+          },
+        ],
+        success_url: `${APP_URL}/?payment=success`,
+        cancel_url: `${APP_URL}/?payment=cancelled`,
+        customer_email: tenant.email || user.email || undefined,
+        metadata: { tenantId: tenant.id, propertyId: tenant.property_id || "" },
+      });
+      const { error: insertError } = await supabaseAdmin.from("payments").insert({
+        manager_id: tenant.manager_id,
+        tenant_id: tenant.id,
+        property_id: tenant.property_id,
+        rent_month: rentMonth,
+        payment_date: null,
+        amount: Math.round(amount * 100) / 100,
+        method: "Stripe Checkout",
+        status: "pending",
+        description: "Card payment started; awaiting Stripe confirmation",
+        stripe_session_id: session.id,
+      });
+      if (insertError) throw insertError;
+      return json(req, res, 201, { checkoutUrl: session.url });
+    } catch (error) {
+      return apiError(req, res, 500, `Could not start the card payment: ${error.message}`);
+    }
+  }
+  if (req.method === "POST" && url.pathname === "/api/tenant-payments/stk") {
+    try {
+      if (!supabaseAdmin) {
+        return apiError(req, res, 503, "Supabase server configuration is missing.");
+      }
+      if (!mpesaConfigured) {
+        return apiError(req, res, 503, "M-Pesa is not configured on the server. Use the receipt code option instead.");
+      }
+      const user = await getSignedInUser(req);
+      if (!user) return apiError(req, res, 401, "Your session is invalid or expired. Sign in again.");
+      let body;
+      try {
+        body = JSON.parse((await readBody(req)) || "{}");
+      } catch {
+        return apiError(req, res, 400, "Request body must be valid JSON.");
+      }
+      const phone = normalizeKenyanPhone(body.phone);
+      if (!phone) return apiError(req, res, 400, "Enter a valid Safaricom number, e.g. 0712345678.");
+      const amount = Number(body.amount);
+      if (!Number.isFinite(amount) || amount < 1 || amount > 250000) {
+        return apiError(req, res, 400, "Enter a payment amount between KSh 1 and 250,000.");
+      }
+      const rentMonth = typeof body.rentMonth === "string" ? body.rentMonth : "";
+      if (!/^\d{4}-(0[1-9]|1[0-2])-01$/.test(rentMonth)) {
+        return apiError(req, res, 400, "A valid rent month is required.");
+      }
+      const { data: tenant, error: tenantError } = await supabaseAdmin
+        .from("tenants")
+        .select("id, manager_id, property_id")
+        .eq("id", typeof body.tenantId === "string" ? body.tenantId : "")
+        .eq("auth_user_id", user.id)
+        .maybeSingle();
+      if (tenantError) throw tenantError;
+      if (!tenant) return apiError(req, res, 403, "This tenant account is not linked to that rental record.");
+
+      const checkoutRequestId = await sendStkPush({
+        phone,
+        amount,
+        reference: tenant.id.replace(/-/g, ""),
+      });
+      const { error: insertError } = await supabaseAdmin.from("payments").insert({
+        manager_id: tenant.manager_id,
+        tenant_id: tenant.id,
+        property_id: tenant.property_id,
+        rent_month: rentMonth,
+        payment_date: null,
+        amount: Math.round(amount * 100) / 100,
+        method: "M-Pesa",
+        status: "pending",
+        description: "M-Pesa STK push; awaiting customer PIN",
+        checkout_request_id: checkoutRequestId,
+      });
+      if (insertError) throw insertError;
+      return json(req, res, 201, {
+        checkoutRequestId,
+        message: "Check your phone and enter your M-Pesa PIN.",
+      });
+    } catch (error) {
+      return apiError(req, res, 500, `Could not start the M-Pesa payment: ${error.message}`);
+    }
+  }
+  if (req.method === "POST" && url.pathname.startsWith("/api/mpesa/callback/")) {
+    // Safaricom expects a 200 acknowledgement whatever happens.
+    const ack = () => json(req, res, 200, { ResultCode: 0, ResultDesc: "Accepted" });
+    const supplied = Buffer.from(url.pathname.slice("/api/mpesa/callback/".length));
+    const expected = Buffer.from(mpesa.callbackSecret || "");
+    if (!supabaseAdmin || !expected.length || supplied.length !== expected.length || !crypto.timingSafeEqual(supplied, expected)) {
+      return apiError(req, res, 403, "Forbidden");
+    }
+    try {
+      const { Body } = JSON.parse((await readBody(req)) || "{}");
+      const callback = Body?.stkCallback;
+      if (!callback?.CheckoutRequestID) return ack();
+      const { data: payment, error: findError } = await supabaseAdmin
+        .from("payments")
+        .select("id, amount, status")
+        .eq("checkout_request_id", callback.CheckoutRequestID)
+        .maybeSingle();
+      if (findError) throw findError;
+      if (!payment || payment.status !== "pending") return ack();
+
+      if (callback.ResultCode === 0) {
+        const items = Object.fromEntries(
+          (callback.CallbackMetadata?.Item || []).map((item) => [item.Name, item.Value]),
+        );
+        const paid = Number(items.Amount);
+        const { error: updateError } = await supabaseAdmin
+          .from("payments")
+          .update({
+            status: paid >= Number(payment.amount) ? "paid" : "partial",
+            amount: Number.isFinite(paid) && paid > 0 ? paid : payment.amount,
+            payment_date: new Date().toISOString().slice(0, 10),
+            transaction_reference: items.MpesaReceiptNumber || null,
+            description: "M-Pesa payment confirmed automatically",
+          })
+          .eq("id", payment.id);
+        if (updateError) throw updateError;
+      } else {
+        await supabaseAdmin
+          .from("payments")
+          .update({ status: "failed", failure_reason: String(callback.ResultDesc || "").slice(0, 200) })
+          .eq("id", payment.id);
+      }
+    } catch (error) {
+      console.error("[mpesa] callback failed:", error.message);
+    }
+    return ack();
+  }
   if (req.method === "POST" && url.pathname === "/api/tenant-payments") {
     try {
       if (!supabaseAdmin) {
@@ -398,12 +644,62 @@ async function handle(req, res) {
               req.headers["stripe-signature"],
               process.env.STRIPE_WEBHOOK_SECRET,
             )
-          : JSON.parse(raw);
+          : JSON.parse(raw); // unsigned events are only logged, never recorded
     } catch (error) {
       return apiError(req, res, 400, `Webhook verification failed: ${error.message}`);
     }
     if (event.type === "checkout.session.completed")
       console.log(`[payment] Checkout completed: ${event.data.object.id}`);
+    if (
+      supabaseAdmin &&
+      stripe &&
+      process.env.STRIPE_WEBHOOK_SECRET &&
+      ["checkout.session.completed", "checkout.session.expired"].includes(event.type)
+    ) {
+      try {
+        const session = event.data.object;
+        const { data: payment, error: findError } = await supabaseAdmin
+          .from("payments")
+          .select("id, amount, status")
+          .eq("stripe_session_id", session.id)
+          .maybeSingle();
+        if (findError) throw findError;
+        if (payment?.status === "pending") {
+          const paidNow =
+            event.type === "checkout.session.completed" &&
+            session.payment_status === "paid";
+          const { error: updateError } = await supabaseAdmin
+            .from("payments")
+            .update(
+              paidNow
+                ? {
+                    status:
+                      session.amount_total / 100 >= Number(payment.amount)
+                        ? "paid"
+                        : "partial",
+                    amount: session.amount_total / 100,
+                    payment_date: new Date().toISOString().slice(0, 10),
+                    transaction_reference: String(
+                      session.payment_intent || session.id,
+                    ).toUpperCase(),
+                    description: "Card payment confirmed automatically by Stripe",
+                  }
+                : {
+                    status: "failed",
+                    failure_reason:
+                      event.type === "checkout.session.expired"
+                        ? "Checkout expired"
+                        : "Payment not completed",
+                  },
+            )
+            .eq("id", payment.id);
+          if (updateError) throw updateError;
+        }
+      } catch (error) {
+        // Non-2xx makes Stripe retry, so a transient database error is not lost.
+        return apiError(req, res, 500, `Could not record the payment: ${error.message}`);
+      }
+    }
     return json(req, res, 200, { received: true });
   }
   if (url.pathname.startsWith("/api/"))

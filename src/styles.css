@@ -4814,3 +4814,177 @@ table tbody tr:nth-child(3) .property-mark {
     flex-basis: 44px;
   }
 }
+
+/* --------------------------------------------------------------------------
+   Mobile adaptation layer (kept last so it wins over earlier rules)
+   -------------------------------------------------------------------------- */
+html,
+body {
+  max-width: 100%;
+  overflow-x: hidden;
+  -webkit-text-size-adjust: 100%;
+}
+img,
+svg,
+video {
+  max-width: 100%;
+}
+.table-panel {
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+@media (max-width: 800px) {
+  .main-content {
+    min-width: 0;
+  }
+  .modal-backdrop {
+    padding: 12px;
+    align-items: end;
+  }
+  .modal {
+    max-height: calc(100dvh - 24px);
+    overflow-y: auto;
+  }
+  .calendar-layout,
+  .tenant-grid,
+  .form-two {
+    grid-template-columns: 1fr;
+  }
+  .modal-actions {
+    flex-wrap: wrap;
+  }
+  .modal-actions .button {
+    flex: 1 1 auto;
+  }
+  .login-shell {
+    padding: 72px 16px 64px;
+    min-height: 100dvh;
+  }
+  .login-card {
+    width: 100%;
+    max-width: 440px;
+  }
+  .login-footer {
+    position: static;
+    margin-top: 24px;
+    text-align: center;
+  }
+}
+@media (max-width: 520px) {
+  /* 16px inputs stop iOS Safari zooming in on focus */
+  input,
+  select,
+  textarea {
+    font-size: 16px;
+  }
+  .button,
+  .nav-item,
+  .role-toggle button {
+    min-height: 44px;
+  }
+  .stats-grid,
+  .stats-strip {
+    grid-template-columns: 1fr;
+  }
+  .modal {
+    padding: 18px;
+  }
+  .tenant-payment-recipient {
+    grid-template-columns: 1fr;
+  }
+  .panel-header {
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+}
+
+/* Every phone and tablet: notches, tablets, tiny phones, landscape */
+@media (max-width: 1100px) {
+  .main-grid,
+  .report-grid {
+    grid-template-columns: 1fr;
+  }
+  .stats-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .panel {
+    min-width: 0;
+  }
+}
+@media (min-width: 801px) and (max-width: 1100px) {
+  /* tablets: keep the sidebar, tighten spacing */
+  .sidebar {
+    width: 208px;
+  }
+  .calendar-layout {
+    grid-template-columns: 1fr;
+  }
+  .modal {
+    width: min(560px, 100%);
+  }
+}
+@media (max-width: 800px) {
+  .topbar {
+    padding-top: max(15px, env(safe-area-inset-top));
+    padding-left: max(16px, env(safe-area-inset-left));
+    padding-right: max(16px, env(safe-area-inset-right));
+  }
+  .content-body {
+    padding-bottom: max(40px, env(safe-area-inset-bottom));
+  }
+  .sidebar {
+    max-width: 85vw;
+    overflow-y: auto;
+  }
+  h1,
+  h2,
+  p,
+  td,
+  th {
+    overflow-wrap: anywhere;
+  }
+  .topbar-actions {
+    gap: 8px;
+  }
+}
+@media (max-width: 380px) {
+  /* 320–375px phones */
+  .content-body {
+    padding-left: 12px;
+    padding-right: 12px;
+  }
+  .topbar h1 {
+    font-size: 17px;
+  }
+  .login-card,
+  .modal,
+  .panel {
+    padding-left: 14px;
+    padding-right: 14px;
+  }
+  .role-toggle button {
+    font-size: 12px;
+    padding-left: 6px;
+    padding-right: 6px;
+  }
+}
+@media (max-height: 500px) and (orientation: landscape) {
+  /* phones held sideways */
+  .login-shell {
+    place-items: start center;
+  }
+  .modal {
+    max-height: calc(100dvh - 16px);
+    overflow-y: auto;
+  }
+  .topbar {
+    min-height: 56px;
+  }
+}
+@media (hover: none) {
+  .nav-item,
+  .button,
+  .table-primary {
+    -webkit-tap-highlight-color: transparent;
+  }
+}

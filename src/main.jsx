@@ -465,17 +465,6 @@ function RecordsCalendar({ records, audience }) {
     );
     setSelectedDay(null);
   };
-  const continueWithGoogle = async () => {
-    setError("");
-    setNotice("");
-    setGoogleSubmitting(true);
-    try {
-      await onGoogleLogin(selectedRole);
-    } catch (loginError) {
-      setError(loginError.message || "Could not start Google sign-in.");
-      setGoogleSubmitting(false);
-    }
-  };
   const isTenant = audience === "tenant";
   const formatAmount = (amountCents) =>
     `KSh ${(amountCents / 100).toLocaleString("en-KE", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
@@ -647,14 +636,21 @@ function apiUrl(path) {
   return `${apiBaseUrl}${path}`;
 }
 async function apiRequest(path, body, accessToken) {
-  const response = await fetch(apiUrl(path), {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}),
-    },
-    body: JSON.stringify(body),
-  });
+  let response;
+  try {
+    response = await fetch(apiUrl(path), {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}),
+      },
+      body: JSON.stringify(body),
+    });
+  } catch {
+    throw new Error(
+      "Could not reach the server. Check your connection and make sure the API server is running, then try again.",
+    );
+  }
   let result;
   try {
     result = await response.json();
@@ -3495,6 +3491,17 @@ function Login({ onLogin, onSignUp, onGoogleLogin, onResetPassword }) {
       setSubmitting(false);
     }
   };
+  const continueWithGoogle = async () => {
+    setError("");
+    setNotice("");
+    setGoogleSubmitting(true);
+    try {
+      await onGoogleLogin(selectedRole);
+    } catch (loginError) {
+      setError(loginError.message || "Could not start Google sign-in.");
+      setGoogleSubmitting(false);
+    }
+  };
   return (
     <div className="login-shell">
       <div className="login-brand">
@@ -4789,6 +4796,74 @@ export function PayOnlineBox({ tenantId, totalDue, onPaymentSuccess }) {
     setAmount(String(totalDue));
   }, [totalDue]);
 
+  const [phone, setPhone] = useState("");
+  const [stkLoading, setStkLoading] = useState(false);
+
+  const payWithMpesa = async () => {
+    setStkLoading(true);
+    setMessage(null);
+    try {
+      const { data: { session }, error: sessionError } =
+        await supabase.auth.getSession();
+      if (sessionError) throw sessionError;
+      if (!session?.access_token) {
+        throw new Error("Your session has expired. Sign in again to pay.");
+      }
+      const result = await apiRequest(
+        "/api/tenant-payments/stk",
+        {
+          tenantId,
+          phone,
+          amount: Number(amount),
+          rentMonth: `${new Date().toISOString().slice(0, 7)}-01`,
+        },
+        session.access_token,
+      );
+      setMessage({ type: "success", text: result.message });
+      // The M-Pesa callback updates Supabase; poll until it lands.
+      for (let attempt = 0; attempt < 12; attempt += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 5000));
+        await onPaymentSuccess();
+      }
+    } catch (error) {
+      setMessage({
+        type: "error",
+        text: error.message || "Could not start the M-Pesa payment.",
+      });
+    } finally {
+      setStkLoading(false);
+    }
+  };
+
+  const payWithCard = async () => {
+    setStkLoading(true);
+    setMessage(null);
+    try {
+      const { data: { session }, error: sessionError } =
+        await supabase.auth.getSession();
+      if (sessionError) throw sessionError;
+      if (!session?.access_token) {
+        throw new Error("Your session has expired. Sign in again to pay.");
+      }
+      const result = await apiRequest(
+        "/api/tenant-payments/stripe",
+        {
+          tenantId,
+          amount: Number(amount),
+          rentMonth: `${new Date().toISOString().slice(0, 7)}-01`,
+        },
+        session.access_token,
+      );
+      window.location.href = result.checkoutUrl;
+    } catch (error) {
+      setMessage({
+        type: "error",
+        text: error.message || "Could not start the card payment.",
+      });
+      setStkLoading(false);
+    }
+  };
+
   const submitPayment = async (event) => {
     event.preventDefault();
     setLoading(true);
@@ -4846,6 +4921,52 @@ export function PayOnlineBox({ tenantId, totalDue, onPaymentSuccess }) {
         not initiate a phone prompt; the payment is recorded as pending until
         your manager verifies it.
       </p>
+      <div className="tenant-payment-form">
+        <div className="form-two">
+          <label>
+            M-Pesa phone number
+            <input
+              type="tel"
+              inputMode="tel"
+              autoComplete="tel"
+              value={phone}
+              onChange={(event) => setPhone(event.target.value)}
+              placeholder="0712 345 678"
+            />
+          </label>
+          <label>
+            Amount (KSh)
+            <input
+              type="number"
+              min="1"
+              step="1"
+              value={amount}
+              onChange={(event) => setAmount(event.target.value)}
+            />
+          </label>
+        </div>
+        <button
+          className="button button-primary"
+          type="button"
+          onClick={payWithMpesa}
+          disabled={stkLoading || loading || !phone || Number(amount) < 1}
+        >
+          <Wallet size={15} />
+          {stkLoading ? "Waiting for M-Pesa…" : "Pay now with M-Pesa (automatic)"}
+        </button>
+        <button
+          className="button"
+          type="button"
+          onClick={payWithCard}
+          disabled={stkLoading || loading || Number(amount) < 1}
+        >
+          <CreditCard size={15} /> Pay by card (Stripe)
+        </button>
+        <p className="modal-copy">
+          You will get a prompt on your phone. Enter your PIN and the payment is
+          recorded automatically. Already paid manually? Submit the receipt code below.
+        </p>
+      </div>
       <form className="tenant-payment-form" onSubmit={submitPayment}>
         <div className="form-two">
           <label>
