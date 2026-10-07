@@ -9,7 +9,8 @@
     "preview": "vite preview --host 0.0.0.0",
     "api": "node server/index.js",
     "dev:all": "concurrently -k \"npm run dev\" \"npm run api\"",
-    "check:api": "node --check server/index.js"
+    "check:api": "node --check server/index.js",
+    "start": "node server/index.js"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.117.2",

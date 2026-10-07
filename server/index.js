@@ -1,13 +1,38 @@
 import "dotenv/config";
 import http from "node:http";
 import crypto from "node:crypto";
+import fs from "node:fs/promises";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { createClient } from "@supabase/supabase-js";
 import Stripe from "stripe";
 import { Resend } from "resend";
 
-const PORT = Number(process.env.API_PORT || 8787);
+const PORT = Number(process.env.PORT || process.env.API_PORT || 8787);
 const HOST = process.env.API_HOST || "0.0.0.0";
-const APP_URL = process.env.APP_URL || `http://localhost:5173`;
+const APP_URL =
+  process.env.APP_URL ||
+  process.env.RENDER_EXTERNAL_URL ||
+  `http://localhost:5173`;
+const DIST_DIR = path.resolve(
+  path.dirname(fileURLToPath(import.meta.url)),
+  "../dist",
+);
+const MIME_TYPES = {
+  ".html": "text/html; charset=utf-8",
+  ".js": "text/javascript; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".json": "application/json",
+  ".svg": "image/svg+xml",
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".webp": "image/webp",
+  ".ico": "image/x-icon",
+  ".woff": "font/woff",
+  ".woff2": "font/woff2",
+  ".txt": "text/plain; charset=utf-8",
+};
 const stripe = process.env.STRIPE_SECRET_KEY
   ? new Stripe(process.env.STRIPE_SECRET_KEY)
   : null;
@@ -381,7 +406,32 @@ async function handle(req, res) {
       console.log(`[payment] Checkout completed: ${event.data.object.id}`);
     return json(req, res, 200, { received: true });
   }
+  if (url.pathname.startsWith("/api/"))
+    return apiError(req, res, 404, "Not found");
+  if (req.method === "GET" || req.method === "HEAD")
+    return serveStatic(req, res, url.pathname);
   return apiError(req, res, 404, "Not found");
+}
+
+// Serves the built Vite app from dist/, falling back to index.html for client routes.
+async function serveStatic(req, res, pathname) {
+  let filePath = path.join(DIST_DIR, decodeURIComponent(pathname));
+  if (!filePath.startsWith(DIST_DIR)) return apiError(req, res, 403, "Forbidden");
+  let stat = await fs.stat(filePath).catch(() => null);
+  if (!stat || stat.isDirectory()) {
+    filePath = path.join(DIST_DIR, "index.html");
+    stat = await fs.stat(filePath).catch(() => null);
+    if (!stat) return apiError(req, res, 404, "Not found");
+  }
+  const ext = path.extname(filePath).toLowerCase();
+  res.writeHead(200, {
+    "Content-Type": MIME_TYPES[ext] || "application/octet-stream",
+    "Cache-Control": filePath.includes(`${path.sep}assets${path.sep}`)
+      ? "public, max-age=31536000, immutable"
+      : "no-cache",
+  });
+  if (req.method === "HEAD") return res.end();
+  res.end(await fs.readFile(filePath));
 }
 
 async function runDueNotificationCheck() {
