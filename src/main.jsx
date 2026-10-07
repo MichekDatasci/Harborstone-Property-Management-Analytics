@@ -1037,8 +1037,46 @@ function Dashboard({ setPage, onAdd }) {
     tenants: tenantRows,
     payments: paymentRows,
     maintenanceRequests,
+    reloadWorkspace,
   } = useWorkspace();
   const [maintenanceOpen, setMaintenanceOpen] = useState(false);
+  const [requestBusy, setRequestBusy] = useState("");
+  const [requestError, setRequestError] = useState("");
+  const updateRequest = async (request, status) => {
+    setRequestBusy(request.id);
+    setRequestError("");
+    try {
+      const { error } = await supabase
+        .from("maintenance_requests")
+        .update({ status })
+        .eq("id", request.id);
+      if (error) throw error;
+      await reloadWorkspace();
+    } catch (error) {
+      setRequestError(error.message || "Could not update this request.");
+    } finally {
+      setRequestBusy("");
+    }
+  };
+  const deleteRequest = async (request) => {
+    if (!window.confirm("Delete this maintenance request? It will also disappear for the tenant.")) return;
+    setRequestBusy(request.id);
+    setRequestError("");
+    try {
+      const { data, error } = await supabase
+        .from("maintenance_requests")
+        .delete()
+        .eq("id", request.id)
+        .select("id");
+      if (error) throw error;
+      if (!data?.length) throw new Error("This request could not be deleted. Only finished requests can be removed.");
+      await reloadWorkspace();
+    } catch (error) {
+      setRequestError(error.message || "Could not delete this request.");
+    } finally {
+      setRequestBusy("");
+    }
+  };
   const [reminderStatus, setReminderStatus] = useState("");
   const [period, setPeriod] = useState(() =>
     new Date().toLocaleDateString("en-GB", { month: "long", year: "numeric" }),
@@ -1094,16 +1132,39 @@ function Dashboard({ setPage, onAdd }) {
   };
   const propertyCount = propertyRows.length;
   const vacantCount = propertyCount - occupiedProperties.length;
+  const occupancyPct = propertyCount
+    ? Math.round((occupiedProperties.length / propertyCount) * 100)
+    : 0;
+  const openRequests = maintenanceRequests.filter(
+    (request) => !["Resolved", "Completed", "Closed"].includes(request.status),
+  ).length;
+  const hour = new Date().getHours();
+  const greeting = hour < 12 ? "Good morning" : hour < 17 ? "Good afternoon" : "Good evening";
   return (
     <>
       <Header
-        title={`Good morning, ${(profile.full_name || "Manager").split(" ")[0]}`}
+        title={`${greeting}, ${(profile.full_name || "Manager").split(" ")[0]}`}
         subtitle={`Here is your portfolio overview for ${period}.`}
         onAdd={onAdd}
       />
       <div className="content-body dashboard-body">
         <div className="dashboard-toolbar">
           <div className="eyebrow">Portfolio overview</div>
+          <div className="quick-actions">
+            <button type="button" onClick={() => setPage("tenants")}>
+              <Users size={15} /> Tenants
+            </button>
+            <button type="button" onClick={() => setPage("payments")}>
+              <CreditCard size={15} /> Payments
+            </button>
+            <button type="button" onClick={() => setPage("expenses")}>
+              <ReceiptText size={15} /> Expenses
+            </button>
+            <button type="button" onClick={() => setMaintenanceOpen(true)}>
+              <ClipboardList size={15} /> Requests
+              {openRequests > 0 && <b>{openRequests}</b>}
+            </button>
+          </div>
           <MonthPicker value={period} onChange={setPeriod} />
         </div>
         <section className="stats-grid">
@@ -1194,9 +1255,12 @@ function Dashboard({ setPage, onAdd }) {
               </button>
             </div>
             <div className="occupancy-wrap">
-              <div className="donut">
+              <div
+                className="donut"
+                style={{ background: `conic-gradient(#5e7c82 0 ${occupancyPct * 3.6}deg, #e9ede7 ${occupancyPct * 3.6}deg 360deg)` }}
+              >
                 <div>
-                  <strong>{propertyCount ? Math.round((occupiedProperties.length / propertyCount) * 100) : 0}%</strong>
+                  <strong>{occupancyPct}%</strong>
                   <span>occupied</span>
                 </div>
               </div>
@@ -1361,11 +1425,31 @@ function Dashboard({ setPage, onAdd }) {
                         </span>
                       </div>
                       <span>{formatDate(request.created_at?.slice(0, 10))}</span>
+                      <div className="request-actions">
+                        {request.status === "submitted" && (
+                          <button type="button" className="filter-button" disabled={requestBusy === request.id} onClick={() => void updateRequest(request, "in_progress")}>
+                            Start work
+                          </button>
+                        )}
+                        {["submitted", "in_progress"].includes(request.status) && (
+                          <button type="button" className="filter-button" disabled={requestBusy === request.id} onClick={() => void updateRequest(request, "resolved")}>
+                            <CheckCircle2 size={14} /> Mark fulfilled
+                          </button>
+                        )}
+                        {["resolved", "cancelled"].includes(request.status) && (
+                          <button type="button" className="filter-button danger" disabled={requestBusy === request.id} onClick={() => void deleteRequest(request)}>
+                            <Trash2 size={14} /> Delete
+                          </button>
+                        )}
+                      </div>
                     </div>
                   ))}
                 </div>
               ) : (
                 <p className="calendar-empty">No maintenance requests yet.</p>
+              )}
+              {requestError && (
+                <div className="form-error" role="alert"><AlertCircle size={15} /> {requestError}</div>
               )}
             </section>
           </div>
@@ -3800,6 +3884,26 @@ function TenantPortal({ onSignOut, settingsOpen, onCloseSettings }) {
       setRefreshing(false);
     }
   };
+  const [deletingRequest, setDeletingRequest] = useState("");
+  const deleteMaintenanceRequest = async (request) => {
+    if (!window.confirm("Delete this finished request? It will also be removed for your manager.")) return;
+    setDeletingRequest(request.id);
+    setMaintenanceError("");
+    try {
+      const { data, error } = await supabase
+        .from("maintenance_requests")
+        .delete()
+        .eq("id", request.id)
+        .select("id");
+      if (error) throw error;
+      if (!data?.length) throw new Error("This request could not be deleted. Only finished requests can be removed.");
+      await reloadWorkspace();
+    } catch (error) {
+      setRefreshError(error.message || "Could not delete this request.");
+    } finally {
+      setDeletingRequest("");
+    }
+  };
   const submitMaintenanceRequest = async (event) => {
     event.preventDefault();
     if (!tenant || !property) return;
@@ -3886,31 +3990,70 @@ function TenantPortal({ onSignOut, settingsOpen, onCloseSettings }) {
         </div>
       </div>
       <div className="tenant-portal-inner">
-        <div className="eyebrow">Tenant account</div>
-        <h1>Welcome back, {profile.full_name || tenant.name}</h1>
-        <p className="tenant-welcome">
-          Your rental information for {property.address} · {property.houseName}.
-        </p>
         {(refreshError || workspaceError) && (
           <div className="form-error" role="alert">
             <AlertCircle size={15} />
             {refreshError || workspaceError}
           </div>
         )}
-        <div className="tenant-portal-grid">
+        <section className="tp-hero">
+          <div className="tp-hero-copy">
+            <div className="tp-eyebrow">Tenant account</div>
+            <h1>Welcome back, {(profile.full_name || tenant.name || "").split(" ")[0]}</h1>
+            <p>
+              <Home size={14} /> {property.address} · {property.houseName}
+            </p>
+          </div>
+          <div className="tp-hero-balance">
+            <span>{now.toLocaleDateString("en-GB", { month: "long" })} balance due</span>
+            <strong>{formatKes(Math.max(0, amountDue - paidThisMonth))}</strong>
+            <div className="tp-hero-meta">
+              <Badge tone={statusTone(paymentStatus)}>{paymentStatus}</Badge>
+              <small>
+                {latestPayment?.payment_date
+                  ? `Last payment ${formatDate(latestPayment.payment_date)}`
+                  : "No payment recorded this month"}
+              </small>
+            </div>
+            <a className="button tp-pay-cta" href="#pay-rent">
+              <Wallet size={15} /> Pay rent now
+            </a>
+          </div>
+        </section>
+        <div className="tp-stats">
+          <div>
+            <span>Monthly rent</span>
+            <strong>{formatKes(monthlyRent)}</strong>
+          </div>
+          <div>
+            <span>Paid this month</span>
+            <strong>{formatKes(paidThisMonth)}</strong>
+          </div>
+          <div>
+            <span>Total due this month</span>
+            <strong>{formatKes(amountDue)}</strong>
+          </div>
+          <div>
+            <span>Lease ends</span>
+            <strong>{formatDate(tenant.lease_end || property.lease_end)}</strong>
+          </div>
+        </div>
+        <div className="tp-layout">
+          <div className="tp-main" id="pay-rent">
+            <PayOnlineBox
+              tenantId={tenant.id}
+              totalDue={Math.max(0, amountDue - paidThisMonth)}
+              onPaymentSuccess={refreshRecords}
+            />
+          </div>
+          <aside className="tp-side">
           <div className="panel">
             <div className="panel-header">
               <div>
-                <h2>{now.toLocaleDateString("en-GB", { month: "long" })} balance</h2>
+                <h2>Charges breakdown</h2>
                 <p>Rent and household charges</p>
               </div>
-              <Badge tone={statusTone(paymentStatus)}>{paymentStatus}</Badge>
             </div>
-            <div className="tenant-balance">
-              <strong>{formatKes(Math.max(0, amountDue - paidThisMonth))}</strong>
-              <span>{latestPayment?.payment_date ? `Last payment ${formatDate(latestPayment.payment_date)}` : "No payment recorded for this month"}</span>
-            </div>
-            <p className="modal-copy">Pay with the Pochi details below, then submit your M-Pesa receipt for verification.</p>
             <div className="tenant-breakdown">
               <div>
                 <span>Monthly rent</span>
@@ -3965,12 +4108,46 @@ function TenantPortal({ onSignOut, settingsOpen, onCloseSettings }) {
               </div>
             </div>
           </div>
+          </aside>
         </div>
-        <PayOnlineBox
-          tenantId={tenant.id}
-          totalDue={Math.max(0, amountDue - paidThisMonth)}
-          onPaymentSuccess={refreshRecords}
-        />
+        <div className="panel tenant-statement">
+          <div className="panel-header">
+            <div>
+              <h2>Payment history</h2>
+              <p>Only your account information is shown here.</p>
+            </div>
+            <button
+              className="filter-button"
+              onClick={() =>
+                exportPdf(
+                  "Tenant payment statement",
+                  ["Date", "Description", "Method", "Amount", "Status"],
+                  tenantPayments.map((payment) => [
+                    payment.date,
+                    payment.description,
+                    payment.method,
+                    payment.amount,
+                    payment.status,
+                  ]),
+                )
+              }
+            >
+              <FileText size={15} /> Download statement
+            </button>
+          </div>
+          <div className="tenant-history">
+            {tenantPayments.map((payment) => (
+              <div key={payment.id}>
+                <span className="history-date">{payment.date}</span>
+                <strong>{payment.description}</strong>
+                <span>{payment.method}</span>
+                <b>{payment.amount}</b>
+                <Badge tone={statusTone(payment.status)}>{payment.status}</Badge>
+              </div>
+            ))}
+            {tenantPayments.length === 0 && <p className="calendar-empty">No payment history has been recorded yet.</p>}
+          </div>
+        </div>
         <RecordsCalendar
           records={tenantPayments.map((payment) => ({
             ...payment,
@@ -4044,48 +4221,20 @@ function TenantPortal({ onSignOut, settingsOpen, onCloseSettings }) {
                     <span>Submitted {request.date}</span>
                   </div>
                     <Badge tone={request.status === "resolved" ? "success" : request.status === "in_progress" ? "warning" : "neutral"}>{request.status.replace("_", " ")}</Badge>
+                  {["resolved", "cancelled"].includes(request.status) && (
+                    <button
+                      type="button"
+                      className="filter-button danger"
+                      disabled={deletingRequest === request.id}
+                      onClick={() => void deleteMaintenanceRequest(request)}
+                    >
+                      <Trash2 size={14} /> {deletingRequest === request.id ? "Deleting…" : "Delete"}
+                    </button>
+                  )}
                 </div>
               ))}
             </div>
           )}
-        </div>
-        <div className="panel tenant-statement">
-          <div className="panel-header">
-            <div>
-              <h2>Payment history</h2>
-              <p>Only your account information is shown here.</p>
-            </div>
-            <button
-              className="filter-button"
-              onClick={() =>
-                exportPdf(
-                  "Tenant payment statement",
-                  ["Date", "Description", "Method", "Amount", "Status"],
-                  tenantPayments.map((payment) => [
-                    payment.date,
-                    payment.description,
-                    payment.method,
-                    payment.amount,
-                    payment.status,
-                  ]),
-                )
-              }
-            >
-              <FileText size={15} /> Download statement
-            </button>
-          </div>
-          <div className="tenant-history">
-            {tenantPayments.map((payment) => (
-              <div key={payment.id}>
-                <span className="history-date">{payment.date}</span>
-                <strong>{payment.description}</strong>
-                <span>{payment.method}</span>
-                <b>{payment.amount}</b>
-                <Badge tone={statusTone(payment.status)}>{payment.status}</Badge>
-              </div>
-            ))}
-            {tenantPayments.length === 0 && <p className="calendar-empty">No payment history has been recorded yet.</p>}
-          </div>
         </div>
       </div>
       {showMaintenanceForm && (
@@ -4906,23 +5055,33 @@ export function PayOnlineBox({ tenantId, totalDue, onPaymentSuccess }) {
     <section className="panel tenant-payment-panel">
       <div className="panel-header">
         <div>
-          <h2>Pay rent with Pochi la Biashara</h2>
-          <p>Pay using M-Pesa, then submit the receipt code for your manager to verify.</p>
+          <h2>Pay your rent</h2>
+          <p>Choose how you would like to pay. Payments are recorded automatically.</p>
         </div>
         <Wallet size={19} color="#5d8794" />
       </div>
-      <div className="tenant-payment-recipient">
-        <div><span>Business name</span><strong>Peter Musalia</strong></div>
-        <div><span>Pochi number</span><strong>+254 722 841 867</strong></div>
+      <div className="tp-pay-amount">
+        <label>
+          Amount to pay (KSh)
+          <input
+            type="number"
+            min="1"
+            step="1"
+            inputMode="decimal"
+            value={amount}
+            onChange={(event) => setAmount(event.target.value)}
+          />
+        </label>
       </div>
-      <p className="modal-copy">
-        In M-Pesa, choose Pochi la Biashara and send your payment to this number.
-        After paying, enter the amount and M-Pesa receipt code below. This does
-        not initiate a phone prompt; the payment is recorded as pending until
-        your manager verifies it.
-      </p>
-      <div className="tenant-payment-form">
-        <div className="form-two">
+      <div className="tp-pay-options">
+        <div className="tp-pay-option">
+          <div className="tp-pay-option-head">
+            <span className="tp-pay-icon mpesa"><Wallet size={16} /></span>
+            <div>
+              <strong>M-Pesa</strong>
+              <small>Get a prompt on your phone and enter your PIN</small>
+            </div>
+          </div>
           <label>
             M-Pesa phone number
             <input
@@ -4934,53 +5093,52 @@ export function PayOnlineBox({ tenantId, totalDue, onPaymentSuccess }) {
               placeholder="0712 345 678"
             />
           </label>
-          <label>
-            Amount (KSh)
-            <input
-              type="number"
-              min="1"
-              step="1"
-              value={amount}
-              onChange={(event) => setAmount(event.target.value)}
-            />
-          </label>
+          <button
+            className="button button-primary"
+            type="button"
+            onClick={payWithMpesa}
+            disabled={stkLoading || loading || !phone || Number(amount) < 1}
+          >
+            {stkLoading ? "Waiting for M-Pesa…" : "Pay with M-Pesa"}
+          </button>
         </div>
-        <button
-          className="button button-primary"
-          type="button"
-          onClick={payWithMpesa}
-          disabled={stkLoading || loading || !phone || Number(amount) < 1}
-        >
-          <Wallet size={15} />
-          {stkLoading ? "Waiting for M-Pesa…" : "Pay now with M-Pesa (automatic)"}
-        </button>
-        <button
-          className="button"
-          type="button"
-          onClick={payWithCard}
-          disabled={stkLoading || loading || Number(amount) < 1}
-        >
-          <CreditCard size={15} /> Pay by card (Stripe)
-        </button>
-        <p className="modal-copy">
-          You will get a prompt on your phone. Enter your PIN and the payment is
-          recorded automatically. Already paid manually? Submit the receipt code below.
-        </p>
+        <div className="tp-pay-option">
+          <div className="tp-pay-option-head">
+            <span className="tp-pay-icon card"><CreditCard size={16} /></span>
+            <div>
+              <strong>Card</strong>
+              <small>Visa or Mastercard, secured by Stripe</small>
+            </div>
+          </div>
+          <button
+            className="button"
+            type="button"
+            onClick={payWithCard}
+            disabled={stkLoading || loading || Number(amount) < 1}
+          >
+            <CreditCard size={15} /> Pay by card
+          </button>
+        </div>
       </div>
-      <form className="tenant-payment-form" onSubmit={submitPayment}>
-        <div className="form-two">
-          <label>
-            Amount paid (KSh)
-            <input
-              required
-              type="number"
-              min="0.01"
-              max="9999999999.99"
-              step="0.01"
-              value={amount}
-              onChange={(event) => setAmount(event.target.value)}
-            />
-          </label>
+      {message && (
+        <div
+          className={message.type === "error" ? "form-error" : "form-notice"}
+          role={message.type === "error" ? "alert" : "status"}
+        >
+          {message.text}
+        </div>
+      )}
+      <details className="tp-manual">
+        <summary>Already paid with Pochi la Biashara? Submit your receipt</summary>
+        <div className="tenant-payment-recipient">
+          <div><span>Business name</span><strong>Peter Musalia</strong></div>
+          <div><span>Pochi number</span><strong>+254 722 841 867</strong></div>
+        </div>
+        <p className="modal-copy">
+          Send your payment to this number in M-Pesa, then enter the receipt
+          code. Your manager will verify it and it stays pending until then.
+        </p>
+        <form className="tenant-payment-form" onSubmit={submitPayment}>
           <label>
             M-Pesa receipt code
             <input
@@ -4993,24 +5151,15 @@ export function PayOnlineBox({ tenantId, totalDue, onPaymentSuccess }) {
               placeholder="e.g. QX12345678"
             />
           </label>
-        </div>
-        {message && (
-          <div
-            className={message.type === "error" ? "form-error" : "form-notice"}
-            role={message.type === "error" ? "alert" : "status"}
+          <button
+            className="button"
+            type="submit"
+            disabled={loading || Number(amount) <= 0}
           >
-            {message.text}
-          </div>
-        )}
-        <button
-          className="button button-primary"
-          type="submit"
-          disabled={loading || Number(amount) <= 0}
-        >
-          <CreditCard size={15} />
-          {loading ? "Submitting receipt…" : "I’ve paid — submit receipt"}
-        </button>
-      </form>
+            {loading ? "Submitting receipt…" : "Submit receipt for verification"}
+          </button>
+        </form>
+      </details>
     </section>
   );
 }

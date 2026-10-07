@@ -127,6 +127,37 @@ async function sendStkPush({ phone, amount, reference }) {
   }
   return result.CheckoutRequestID;
 }
+// The paying tenant is always derived from the signed-in account, never trusted
+// from the request. If the manager added the record by email before the tenant
+// signed up, link it now (only for a confirmed email address).
+async function findPayingTenant(user) {
+  const columns = "id, manager_id, property_id, email";
+  const { data: linked, error } = await supabaseAdmin
+    .from("tenants")
+    .select(columns)
+    .eq("auth_user_id", user.id)
+    .maybeSingle();
+  if (error) throw error;
+  if (linked) return linked;
+  if (!user.email || !user.email_confirmed_at) return null;
+  const { data: byEmail, error: emailError } = await supabaseAdmin
+    .from("tenants")
+    .select(columns)
+    .ilike("email", user.email)
+    .is("auth_user_id", null)
+    .limit(2);
+  if (emailError) throw emailError;
+  if (byEmail?.length !== 1) return null;
+  const { error: linkError } = await supabaseAdmin
+    .from("tenants")
+    .update({ auth_user_id: user.id })
+    .eq("id", byEmail[0].id)
+    .is("auth_user_id", null);
+  if (linkError) throw linkError;
+  return byEmail[0];
+}
+const NOT_LINKED_MESSAGE =
+  "Your account is not linked to a rental record yet. Ask your property manager to add you using your sign-in email, then try again.";
 async function getSignedInUser(req) {
   const token = req.headers.authorization?.startsWith("Bearer ")
     ? req.headers.authorization.slice(7)
@@ -270,14 +301,8 @@ async function handle(req, res) {
       if (!/^\d{4}-(0[1-9]|1[0-2])-01$/.test(rentMonth)) {
         return apiError(req, res, 400, "A valid rent month is required.");
       }
-      const { data: tenant, error: tenantError } = await supabaseAdmin
-        .from("tenants")
-        .select("id, manager_id, property_id, email")
-        .eq("id", typeof body.tenantId === "string" ? body.tenantId : "")
-        .eq("auth_user_id", user.id)
-        .maybeSingle();
-      if (tenantError) throw tenantError;
-      if (!tenant) return apiError(req, res, 403, "This tenant account is not linked to that rental record.");
+      const tenant = await findPayingTenant(user);
+      if (!tenant) return apiError(req, res, 403, NOT_LINKED_MESSAGE);
 
       const session = await stripe.checkout.sessions.create({
         mode: "payment",
@@ -340,14 +365,8 @@ async function handle(req, res) {
       if (!/^\d{4}-(0[1-9]|1[0-2])-01$/.test(rentMonth)) {
         return apiError(req, res, 400, "A valid rent month is required.");
       }
-      const { data: tenant, error: tenantError } = await supabaseAdmin
-        .from("tenants")
-        .select("id, manager_id, property_id")
-        .eq("id", typeof body.tenantId === "string" ? body.tenantId : "")
-        .eq("auth_user_id", user.id)
-        .maybeSingle();
-      if (tenantError) throw tenantError;
-      if (!tenant) return apiError(req, res, 403, "This tenant account is not linked to that rental record.");
+      const tenant = await findPayingTenant(user);
+      if (!tenant) return apiError(req, res, 403, NOT_LINKED_MESSAGE);
 
       const checkoutRequestId = await sendStkPush({
         phone,
@@ -453,12 +472,6 @@ async function handle(req, res) {
       if (!body || typeof body !== "object" || Array.isArray(body)) {
         return apiError(req, res, 400, "Request body must be a JSON object.");
       }
-      const tenantId =
-        typeof body.tenantId === "string" ? body.tenantId : "";
-      if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(tenantId)) {
-        return apiError(req, res, 400, "A valid tenant record is required.");
-      }
-
       const amount = Number(body.amount);
       if (!Number.isFinite(amount) || amount < 0.01 || amount > 9999999999.99) {
         return apiError(req, res, 400, "Enter a valid payment amount.");
@@ -476,16 +489,8 @@ async function handle(req, res) {
         return apiError(req, res, 400, "Enter the 6–20 character M-Pesa receipt code.");
       }
 
-      const { data: tenant, error: tenantError } = await supabaseAdmin
-        .from("tenants")
-        .select("id, manager_id, property_id")
-        .eq("id", tenantId)
-        .eq("auth_user_id", authData.user.id)
-        .maybeSingle();
-      if (tenantError) throw tenantError;
-      if (!tenant) {
-        return apiError(req, res, 403, "This tenant account is not linked to that rental record.");
-      }
+      const tenant = await findPayingTenant(authData.user);
+      if (!tenant) return apiError(req, res, 403, NOT_LINKED_MESSAGE);
 
       const { error: insertError } = await supabaseAdmin.from("payments").insert({
         manager_id: tenant.manager_id,
