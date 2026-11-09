@@ -52,6 +52,45 @@ async function loadAllRows(queryPage) {
   }
 }
 
+async function loadMaintenanceRequests(supabase, configureQuery) {
+  const requests = await loadAllRows((from, to) =>
+    configureQuery(
+      supabase
+        .from("maintenance_requests")
+        .select("*, tenant:tenants(full_name), property:properties(address, house_name)"),
+    )
+      .order("created_at", { ascending: false })
+      .order("id")
+      .range(from, to),
+  );
+
+  if (!requests.length) return requests;
+
+  const updates = await loadAllRows((from, to) =>
+    supabase
+      .from("maintenance_request_updates")
+      .select("*")
+      .in(
+        "request_id",
+        requests.map((request) => request.id),
+      )
+      .order("created_at")
+      .order("id")
+      .range(from, to),
+  );
+  const updatesByRequest = new Map();
+  for (const update of updates) {
+    const requestUpdates = updatesByRequest.get(update.request_id) || [];
+    requestUpdates.push(update);
+    updatesByRequest.set(update.request_id, requestUpdates);
+  }
+
+  return requests.map((request) => ({
+    ...request,
+    updates: updatesByRequest.get(request.id) || [],
+  }));
+}
+
 function propertyLabel(property) {
   if (!property) return "Property";
   return `${property.address} · ${property.house_name}`;
@@ -141,10 +180,8 @@ export async function loadWorkspace(supabase, profile, userId) {
           "*, tenant:tenants(full_name, email), property:properties(address, house_name)",
           (query) => query.eq("tenant_id", tenantId),
         ),
-        loadTenantRows(
-          "maintenance_requests",
-          "*, tenant:tenants(full_name), property:properties(address, house_name), updates:maintenance_request_updates(*)",
-          (query) => query.eq("tenant_id", tenantId),
+        loadMaintenanceRequests(supabase, (query) =>
+          query.eq("tenant_id", tenantId),
         ),
       ]);
     results = [
@@ -198,14 +235,7 @@ export async function loadWorkspace(supabase, profile, userId) {
           .order("id")
           .range(from, to),
       ),
-      loadAllRows((from, to) =>
-        supabase
-          .from("maintenance_requests")
-          .select("*, tenant:tenants(full_name), property:properties(address, house_name), updates:maintenance_request_updates(*)")
-          .order("created_at", { ascending: false })
-          .order("id")
-          .range(from, to),
-      ),
+      loadMaintenanceRequests(supabase, (query) => query),
     ]);
   }
 
