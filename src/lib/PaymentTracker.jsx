@@ -1,60 +1,83 @@
-import React, { useState, useEffect } from "react";
-import { supabase } from "../supabase";
+import React, { useEffect, useState } from 'react';
+import { supabase } from '../supabase.js';
 
 export function PaymentTracker({ tenantId, isManager = false }) {
   const [payments, setPayments] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
 
   useEffect(() => {
-    // 1. Fetch initial payments
+    let isMounted = true;
+
     const fetchPayments = async () => {
       setLoading(true);
-      
-      let query = supabase
-        .from("payments")
-        .select("*")
-        .order("created_at", { ascending: false });
+      setError('');
 
-      // If the user is a tenant, filter by their tenantId.
-      // If the user is a manager, fetch all payments (or filter by manager/property).
-      if (!isManager && tenantId) {
-        query = query.eq("tenant_id", tenantId);
+      if (!supabase) {
+        if (isMounted) {
+          setPayments([]);
+          setError('Supabase is not configured.');
+          setLoading(false);
+        }
+        return;
       }
 
-      const { data, error } = await query;
+      try {
+        let query = supabase
+          .from('payments')
+          .select('*')
+          .order('created_at', { ascending: false });
 
-      if (error) {
-        console.error("Error fetching payments:", error.message);
-      } else {
-        setPayments(data || []);
+        if (!isManager && tenantId) {
+          query = query.eq('tenant_id', tenantId);
+        }
+
+        const { data, error } = await query;
+
+        if (error) throw error;
+
+        if (isMounted) {
+          setPayments(data ?? []);
+        }
+      } catch (err) {
+        console.error('Error fetching payments:', err);
+        if (isMounted) {
+          setError(err.message || 'Could not load payments.');
+        }
+      } finally {
+        if (isMounted) {
+          setLoading(false);
+        }
       }
-      setLoading(false);
     };
 
     fetchPayments();
 
-    // 2. Set up Real-time Listener
-    const channel = supabase
-      .channel("realtime_payments")
-      .on(
-        "postgres_changes",
-        {
-          event: "INSERT",
-          schema: "public",
-          table: "payments",
-          // Filter real-time events for tenants only
-          filter: !isManager && tenantId ? `tenant_id=eq.${tenantId}` : undefined,
-        },
-        (payload) => {
-          // Prepend the new payment row to state instantly
-          setPayments((prev) => [payload.new, ...prev]);
-        }
-      )
-      .subscribe();
+    let channel = null;
 
-    // Cleanup listener on unmount
+    if (supabase) {
+      channel = supabase
+        .channel(`realtime_payments_${tenantId ?? 'all'}`)
+        .on(
+          'postgres_changes',
+          {
+            event: 'INSERT',
+            schema: 'public',
+            table: 'payments',
+            filter: !isManager && tenantId ? `tenant_id=eq.${tenantId}` : undefined,
+          },
+          (payload) => {
+            setPayments((prev) => [payload.new, ...prev]);
+          },
+        )
+        .subscribe();
+    }
+
     return () => {
-      supabase.removeChannel(channel);
+      isMounted = false;
+      if (channel) {
+        supabase.removeChannel(channel);
+      }
     };
   }, [tenantId, isManager]);
 
@@ -63,13 +86,17 @@ export function PaymentTracker({ tenantId, isManager = false }) {
   return (
     <div className="payment-tracker">
       <h3>Payment History</h3>
+      {error ? <p role="alert">{error}</p> : null}
       {payments.length === 0 ? (
         <p>No payments found.</p>
       ) : (
         <ul>
-          {payments.map((p) => (
-            <li key={p.id}>
-              Amount: {p.amount} | Status: {p.status} | Date: {new Date(p.created_at).toLocaleDateString()}
+          {payments.map((payment) => (
+            <li key={payment.id}>
+              Amount: {payment.amount} | Status: {payment.status} | Date:{' '}
+              {payment.created_at
+                ? new Date(payment.created_at).toLocaleDateString()
+                : 'N/A'}
             </li>
           ))}
         </ul>
@@ -77,21 +104,3 @@ export function PaymentTracker({ tenantId, isManager = false }) {
     </div>
   );
 }
-const handlePaymentSubmit = async (e) => {
-  e.preventDefault();
-
-  const { data, error } = await supabase.from("payments").insert([
-    {
-      tenant_id: tenantId,
-      amount: amount,
-      status: "Completed", // or 'Pending' depending on payment gateway integration
-      created_at: new Date().toISOString(),
-    },
-  ]);
-
-  if (error) {
-    console.error("Payment failed:", error.message);
-  } else {
-    alert("Payment submitted successfully!");
-  }
-};
