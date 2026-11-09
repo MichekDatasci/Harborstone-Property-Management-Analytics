@@ -7,6 +7,7 @@
   useState
 } from 'react';
 import {PaymentTracker} from "./lib/PaymentTracker.jsx";
+import { RequestManagement } from "./lib/RequestManagement.jsx";
 import { createRoot } from 'react-dom/client';
 import { supabase, supabaseConfigured } from './supabase';
 import { formatDate } from './lib/utils.js';
@@ -987,72 +988,6 @@ function Dashboard({ setPage, onAdd }) {
     reloadWorkspace,
   } = useWorkspace();
   const [maintenanceOpen, setMaintenanceOpen] = useState(false);
-  const [requestBusy, setRequestBusy] = useState("");
-  const [requestError, setRequestError] = useState("");
-  const updateRequest = async (request, status) => {
-    setRequestBusy(request.id);
-    setRequestError("");
-    try {
-      const { error } = await supabase
-        .from("maintenance_requests")
-        .update({ status })
-        .eq("id", request.id);
-      if (error) throw error;
-      await reloadWorkspace();
-    } catch (error) {
-      setRequestError(error.message || "Could not update this request.");
-    } finally {
-      setRequestBusy("");
-    }
-  };
-  const [addingRequest, setAddingRequest] = useState(false);
-  const [newRequest, setNewRequest] = useState({ tenantId: "", message: "" });
-  const assignedTenants = tenantRows.filter((tenant) => tenant.property_id);
-  const addRequest = async (event) => {
-    event.preventDefault();
-    const tenant = assignedTenants.find((row) => sameId(row.id, newRequest.tenantId));
-    if (!tenant || !newRequest.message.trim()) {
-      setRequestError("Choose a tenant and describe the request.");
-      return;
-    }
-    setRequestBusy("new");
-    setRequestError("");
-    try {
-      const { error } = await supabase.from("maintenance_requests").insert({
-        manager_id: profile.id,
-        tenant_id: tenant.id,
-        property_id: tenant.property_id,
-        message: newRequest.message.trim().slice(0, 500),
-      });
-      if (error) throw error;
-      await reloadWorkspace();
-      setNewRequest({ tenantId: "", message: "" });
-      setAddingRequest(false);
-    } catch (error) {
-      setRequestError(error.message || "Could not add this request.");
-    } finally {
-      setRequestBusy("");
-    }
-  };
-  const deleteRequest = async (request) => {
-    if (!window.confirm("Remove this maintenance request? It will also disappear for the tenant.")) return;
-    setRequestBusy(request.id);
-    setRequestError("");
-    try {
-      const { data, error } = await supabase
-        .from("maintenance_requests")
-        .delete()
-        .eq("id", request.id)
-        .select("id");
-      if (error) throw error;
-      if (!data?.length) throw new Error("This request could not be removed.");
-      await reloadWorkspace();
-    } catch (error) {
-      setRequestError(error.message || "Could not delete this request.");
-    } finally {
-      setRequestBusy("");
-    }
-  };
   const [reminderStatus, setReminderStatus] = useState("");
   const [period, setPeriod] = useState(() =>
     new Date().toLocaleDateString("en-GB", { month: "long", year: "numeric" }),
@@ -1112,7 +1047,7 @@ function Dashboard({ setPage, onAdd }) {
     ? Math.round((occupiedProperties.length / propertyCount) * 100)
     : 0;
   const openRequests = maintenanceRequests.filter(
-    (request) => !["Resolved", "Completed", "Closed"].includes(request.status),
+    (request) => !["resolved", "rejected"].includes(request.status),
   ).length;
   const hour = new Date().getHours();
   const greeting = hour < 12 ? "Good morning" : hour < 17 ? "Good afternoon" : "Good evening";
@@ -1370,7 +1305,7 @@ function Dashboard({ setPage, onAdd }) {
             onClick={() => setMaintenanceOpen(false)}
           >
             <section
-              className="modal"
+              className="modal request-management-modal"
               role="dialog"
               aria-modal="true"
               aria-labelledby="maintenance-list-title"
@@ -1379,7 +1314,7 @@ function Dashboard({ setPage, onAdd }) {
               <div className="modal-header">
                 <div>
                   <div className="eyebrow">Property activity</div>
-                  <h2 id="maintenance-list-title">Maintenance requests</h2>
+                  <h2 id="maintenance-list-title">Requests & messages</h2>
                 </div>
                 <button
                   type="button"
@@ -1390,86 +1325,13 @@ function Dashboard({ setPage, onAdd }) {
                   <X size={18} />
                 </button>
               </div>
-              {addingRequest ? (
-                <form className="request-add-form" onSubmit={addRequest}>
-                  <select
-                    value={newRequest.tenantId}
-                    onChange={(event) => setNewRequest({ ...newRequest, tenantId: event.target.value })}
-                    required
-                  >
-                    <option value="">Select tenant…</option>
-                    {assignedTenants.map((tenant) => (
-                      <option key={tenant.id} value={tenant.id}>
-                        {tenant.name} · {tenant.property}
-                      </option>
-                    ))}
-                  </select>
-                  <textarea
-                    value={newRequest.message}
-                    maxLength={500}
-                    rows={3}
-                    placeholder="Describe the issue (e.g. leaking tap in kitchen)"
-                    onChange={(event) => setNewRequest({ ...newRequest, message: event.target.value })}
-                    required
-                  />
-                  <div className="request-actions">
-                    <button type="button" className="filter-button" onClick={() => setAddingRequest(false)}>
-                      Cancel
-                    </button>
-                    <button type="submit" className="button button-primary" disabled={requestBusy === "new"}>
-                      <Plus size={15} /> {requestBusy === "new" ? "Adding…" : "Add request"}
-                    </button>
-                  </div>
-                </form>
-              ) : (
-                <button
-                  type="button"
-                  className="button button-primary request-add-button"
-                  onClick={() => setAddingRequest(true)}
-                  disabled={assignedTenants.length === 0}
-                >
-                  <Plus size={15} /> Add request
-                </button>
-              )}
-              {maintenanceRequests.length ? (
-                <div className="expense-list">
-                  {maintenanceRequests.map((request) => (
-                    <div key={request.id}>
-                      <span className="expense-icon">
-                        <ClipboardList size={16} />
-                      </span>
-                      <div>
-                        <strong>{request.message}</strong>
-                        <span>
-                          {request.tenantName} · {request.propertyName} ·{" "}
-                          {request.status}
-                        </span>
-                      </div>
-                      <span>{formatDate(request.created_at?.slice(0, 10))}</span>
-                      <div className="request-actions">
-                        {request.status === "submitted" && (
-                          <button type="button" className="filter-button" disabled={requestBusy === request.id} onClick={() => void updateRequest(request, "in_progress")}>
-                            Start work
-                          </button>
-                        )}
-                        {["submitted", "in_progress"].includes(request.status) && (
-                          <button type="button" className="filter-button" disabled={requestBusy === request.id} onClick={() => void updateRequest(request, "resolved")}>
-                            <CheckCircle2 size={14} /> Mark fulfilled
-                          </button>
-                        )}
-                        <button type="button" className="filter-button danger" disabled={requestBusy === request.id} onClick={() => void deleteRequest(request)}>
-                          <Trash2 size={14} /> Remove
-                        </button>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              ) : (
-                <p className="calendar-empty">No maintenance requests yet.</p>
-              )}
-              {requestError && (
-                <div className="form-error" role="alert"><AlertCircle size={15} /> {requestError}</div>
-              )}
+              <RequestManagement
+                requests={maintenanceRequests}
+                profile={profile}
+                tenants={tenantRows}
+                isManager
+                onReload={reloadWorkspace}
+              />
             </section>
           </div>
         )}
@@ -3898,10 +3760,6 @@ function TenantPortal({ onSignOut, settingsOpen, onCloseSettings }) {
   const managerContact = import.meta.env.VITE_MANAGER_EMAIL;
   const [refreshing, setRefreshing] = useState(false);
   const [refreshError, setRefreshError] = useState("");
-  const [showMaintenanceForm, setShowMaintenanceForm] = useState(false);
-  const [maintenanceDraft, setMaintenanceDraft] = useState("");
-  const [maintenanceError, setMaintenanceError] = useState("");
-  const [submittingRequest, setSubmittingRequest] = useState(false);
   const refreshRecords = async () => {
     setRefreshing(true);
     setRefreshError("");
@@ -3911,48 +3769,6 @@ function TenantPortal({ onSignOut, settingsOpen, onCloseSettings }) {
       setRefreshError(error.message || "Could not refresh your rental records.");
     } finally {
       setRefreshing(false);
-    }
-  };
-  const [deletingRequest, setDeletingRequest] = useState("");
-  const deleteMaintenanceRequest = async (request) => {
-    if (!window.confirm("Delete this finished request? It will also be removed for your manager.")) return;
-    setDeletingRequest(request.id);
-    setMaintenanceError("");
-    try {
-      const { data, error } = await supabase
-        .from("maintenance_requests")
-        .delete()
-        .eq("id", request.id)
-        .select("id");
-      if (error) throw error;
-      if (!data?.length) throw new Error("This request could not be deleted. Only finished requests can be removed.");
-      await reloadWorkspace();
-    } catch (error) {
-      setRefreshError(error.message || "Could not delete this request.");
-    } finally {
-      setDeletingRequest("");
-    }
-  };
-  const submitMaintenanceRequest = async (event) => {
-    event.preventDefault();
-    if (!tenant || !property) return;
-    setSubmittingRequest(true);
-    setMaintenanceError("");
-    try {
-      const { error } = await supabase.from("maintenance_requests").insert({
-        manager_id: tenant.manager_id,
-        tenant_id: tenant.id,
-        property_id: property.id,
-        message: maintenanceDraft.trim(),
-      });
-      if (error) throw error;
-      await reloadWorkspace();
-      setMaintenanceDraft("");
-      setShowMaintenanceForm(false);
-    } catch (error) {
-      setMaintenanceError(error.message || "Could not submit your request.");
-    } finally {
-      setSubmittingRequest(false);
     }
   };
   if (settingsOpen) {
@@ -4221,104 +4037,20 @@ function TenantPortal({ onSignOut, settingsOpen, onCloseSettings }) {
         <div className="panel tenant-maintenance">
           <div className="panel-header">
             <div>
-              <h2>Maintenance requests</h2>
+              <h2>Requests & messages</h2>
               <p>
-                Report an issue at your rental home and keep track of it here.
+                Contact your property manager and track shared updates here.
               </p>
             </div>
-            <button
-              className="button button-primary"
-              onClick={() => setShowMaintenanceForm(true)}
-            >
-              <Plus size={15} /> New request
-            </button>
           </div>
-          {tenantMaintenanceRequests.length === 0 ? (
-            <div className="tenant-maintenance-empty">
-              <CheckCircle2 size={17} />
-              <span>You have no open requests.</span>
-            </div>
-          ) : (
-            <div className="tenant-request-list">
-              {tenantMaintenanceRequests.map((request) => (
-                <div key={request.id}>
-                  <span className="tenant-request-icon">
-                    <ClipboardList size={16} />
-                  </span>
-                  <div>
-                    <strong>{request.message}</strong>
-                    <span>Submitted {request.date}</span>
-                  </div>
-                    <Badge tone={request.status === "resolved" ? "success" : request.status === "in_progress" ? "warning" : "neutral"}>{request.status.replace("_", " ")}</Badge>
-                  {["resolved", "cancelled"].includes(request.status) && (
-                    <button
-                      type="button"
-                      className="filter-button danger"
-                      disabled={deletingRequest === request.id}
-                      onClick={() => void deleteMaintenanceRequest(request)}
-                    >
-                      <Trash2 size={14} /> {deletingRequest === request.id ? "Deleting…" : "Delete"}
-                    </button>
-                  )}
-                </div>
-              ))}
-            </div>
-          )}
+          <RequestManagement
+            requests={tenantMaintenanceRequests}
+            profile={profile}
+            tenant={tenant}
+            onReload={reloadWorkspace}
+          />
         </div>
       </div>
-      {showMaintenanceForm && (
-        <div
-          className="modal-backdrop"
-          onClick={() => setShowMaintenanceForm(false)}
-        >
-          <form
-            className="modal"
-            onSubmit={submitMaintenanceRequest}
-            onClick={(event) => event.stopPropagation()}
-          >
-            <div className="modal-header">
-              <div>
-                <div className="eyebrow">Your rental home</div>
-                <h2>Request maintenance</h2>
-              </div>
-              <button
-                type="button"
-                className="more-button"
-                onClick={() => setShowMaintenanceForm(false)}
-                aria-label="Close maintenance request form"
-              >
-                <X size={18} />
-              </button>
-            </div>
-            <p className="modal-copy">Describe the issue and it will be sent securely to your property manager.</p>
-            <label>
-              What needs attention?
-              <textarea
-                required
-                autoFocus
-                rows={4}
-                maxLength={500}
-                value={maintenanceDraft}
-                onChange={(event) => setMaintenanceDraft(event.target.value)}
-                placeholder="Describe the issue and where it is happening."
-              />
-            </label>
-            {maintenanceError && <div className="form-error" role="alert"><AlertCircle size={15} /> {maintenanceError}</div>}
-            <div className="modal-actions">
-              <button
-                type="button"
-                className="button button-secondary"
-                onClick={() => setShowMaintenanceForm(false)}
-              >
-                Cancel
-              </button>
-              <button type="submit" className="button button-primary" disabled={submittingRequest}>
-                <ClipboardList size={15} /> {submittingRequest ? "Submitting…" : "Submit request"}
-              </button>
-            </div>
-          </form>
-        </div>
-      )}
     </div>
   );
 }
@@ -4555,6 +4287,7 @@ function App() {
       "utilities",
       "expenses",
       "maintenance_requests",
+      "maintenance_request_updates",
     ];
     let channel = supabase.channel(`workspace:${user.id}`);
     for (const table of channelTables) {

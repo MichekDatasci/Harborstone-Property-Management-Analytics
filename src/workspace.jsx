@@ -143,7 +143,7 @@ export async function loadWorkspace(supabase, profile, userId) {
         ),
         loadTenantRows(
           "maintenance_requests",
-          "*, tenant:tenants(full_name), property:properties(address, house_name)",
+          "*, tenant:tenants(full_name), property:properties(address, house_name), updates:maintenance_request_updates(*)",
           (query) => query.eq("tenant_id", tenantId),
         ),
       ]);
@@ -201,7 +201,7 @@ export async function loadWorkspace(supabase, profile, userId) {
       loadAllRows((from, to) =>
         supabase
           .from("maintenance_requests")
-          .select("*, tenant:tenants(full_name), property:properties(address, house_name)")
+          .select("*, tenant:tenants(full_name), property:properties(address, house_name), updates:maintenance_request_updates(*)")
           .order("created_at", { ascending: false })
           .order("id")
           .range(from, to),
@@ -282,6 +282,9 @@ export async function loadWorkspace(supabase, profile, userId) {
     date: formatDate(request.created_at?.slice(0, 10)),
     tenantName: request.tenant?.full_name || "Tenant",
     propertyName: request.property ? propertyLabel(request.property) : "Property",
+    updates: (request.updates || []).sort(
+      (left, right) => new Date(left.created_at) - new Date(right.created_at),
+    ),
   }));
 
   return {

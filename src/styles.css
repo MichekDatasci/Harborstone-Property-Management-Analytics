@@ -5417,7 +5417,8 @@ video {
   border-radius: 12px;
 }
 .request-add-form select,
-.request-add-form textarea {
+.request-add-form textarea,
+.request-add-form input {
   width: 100%;
   padding: 9px 11px;
   font: inherit;
@@ -5429,6 +5430,136 @@ video {
 .dark-mode .request-add-form {
   background: #14232b;
   border-color: #2a3d47;
+}
+
+.request-management {
+  display: grid;
+  gap: 12px;
+}
+.request-management-modal {
+  width: min(760px, 100%);
+  max-height: calc(100dvh - 40px);
+  overflow-y: auto;
+}
+.request-record-list {
+  display: grid;
+  gap: 10px;
+}
+.request-record {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: #fff;
+}
+.request-record-content {
+  flex: 1;
+  min-width: 0;
+}
+.request-record-heading {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+.request-record-heading strong,
+.request-record-heading div > span,
+.request-submitted {
+  display: block;
+}
+.request-record-heading strong {
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.request-record-heading div > span,
+.request-submitted {
+  margin-top: 4px;
+  color: var(--muted);
+  font-size: 11px;
+}
+.request-record-content > p {
+  margin: 10px 0 0;
+  font-size: 12px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+.request-record-actions {
+  margin-top: 12px;
+}
+.request-status-control select {
+  max-width: 138px;
+  min-height: 34px;
+  padding: 6px 9px;
+  color: var(--ink);
+  background: #fff;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+}
+.request-history {
+  margin-top: 12px;
+  padding: 12px;
+  background: #f7faf9;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+}
+.request-history > strong {
+  font-size: 12px;
+}
+.request-history-entry {
+  padding: 9px 0;
+  border-bottom: 1px solid var(--line);
+}
+.request-history-entry > span {
+  color: var(--muted);
+  font-size: 10px;
+}
+.request-history-entry p,
+.request-history > p {
+  margin: 5px 0 0;
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.request-comment-form {
+  display: grid;
+  justify-items: end;
+  gap: 8px;
+  margin-top: 10px;
+}
+.request-comment-form textarea {
+  width: 100%;
+  padding: 9px 11px;
+  color: var(--ink);
+  background: #fff;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  font: inherit;
+}
+.dark-mode .request-record {
+  background: #14232b;
+  border-color: #2a3d47;
+}
+.dark-mode .request-status-control select,
+.dark-mode .request-history,
+.dark-mode .request-comment-form textarea {
+  color: #e8eef1;
+  background: #1a2d37;
+  border-color: #2a3d47;
+}
+@media (max-width: 600px) {
+  .request-record {
+    gap: 8px;
+    padding: 11px;
+  }
+  .request-record-heading {
+    flex-direction: column;
+  }
+  .request-record-actions {
+    justify-content: flex-start;
+  }
 }
 
 .stat-clickable {
